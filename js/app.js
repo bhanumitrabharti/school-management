@@ -55,7 +55,7 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v91';
+window.APP_VERSION = window.APP_VERSION || 'v92';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
@@ -589,7 +589,20 @@ window.SchoolApp = {
     };
     var current = self._saveQueue || Promise.resolve();
     var next = current.then(runSave, runSave);
-    self._saveQueue = next.then(function() {}, function() {});
+    var timeoutId = null;
+    var queueTimeout = new Promise(function(resolve) {
+      timeoutId = setTimeout(function() {
+        timeoutId = null;
+        console.warn('[Save Queue] Previous save exceeded 8000ms; releasing queue for next save.');
+        resolve();
+      }, 8000);
+    });
+    var queueDone = next.then(function() {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+    }, function() {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+    });
+    self._saveQueue = Promise.race([queueDone, queueTimeout]);
     return next;
   },
 

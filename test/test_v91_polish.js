@@ -585,6 +585,87 @@ async function seedTenant() {
       assert.strictEqual(logDoc1.exists, false, 'Forced-failed log doc should not exist in Firestore');
     });
 
+    await test('1.3: Save queue 8s safety timeout unblocks hung save #1 while keeping _pendingSaveCount accurate', async () => {
+      const timeoutRes = await page.evaluate(async () => {
+        const origSetDoc = window.firestore.setDoc;
+        const origSaveWithRetry = window.SchoolApp.saveWithRetry;
+        let releaseHang;
+        let setDocCallCount = 0;
+        let secondStartedAt = 0;
+        let pendingWhileHungAfterSecond = -1;
+
+        // Bypass retry backoff so releaseHang failing returns false immediately
+        window.SchoolApp.saveWithRetry = async function(fn) {
+          try {
+            await fn();
+            return true;
+          } catch (e) {
+            return false;
+          }
+        };
+
+        window.firestore.setDoc = function(ref, data, opts) {
+          const p = ref && ref.path ? ref.path : '';
+          if (p === 'tenant_data/v91_test_tenant') {
+            setDocCallCount++;
+            if (setDocCallCount === 1) {
+              return new Promise((_, reject) => {
+                releaseHang = () => reject(new Error('Simulated hung network timeout'));
+              });
+            }
+            if (setDocCallCount === 2) {
+              secondStartedAt = Date.now();
+            }
+          }
+          return origSetDoc.call(this, ref, data, opts);
+        };
+
+        const t0 = Date.now();
+        window.SchoolApp.store.settings.testTimeout1 = 'hung-save';
+        const p1 = window.SchoolApp.save(true);
+        await new Promise(r => setTimeout(r, 100));
+        const countAfterFirst = window.SchoolApp._pendingSaveCount;
+
+        window.SchoolApp.store.settings.testTimeout2 = 'second-after-8s';
+        const p2 = window.SchoolApp.save(true);
+        const countWithTwoQueued = window.SchoolApp._pendingSaveCount;
+
+        // Wait for save #2 to complete after the ~8s queue timeout while save #1 is still hung
+        const r2 = await p2;
+        const elapsedBeforeSecondMs = secondStartedAt - t0;
+        pendingWhileHungAfterSecond = window.SchoolApp._pendingSaveCount;
+
+        // Now release save #1 with failure so each caller gets its own true/false
+        releaseHang();
+        const r1 = await p1;
+        const finalPending = window.SchoolApp._pendingSaveCount;
+
+        window.firestore.setDoc = origSetDoc;
+        window.SchoolApp.saveWithRetry = origSaveWithRetry;
+
+        return {
+          r1,
+          r2,
+          countAfterFirst,
+          countWithTwoQueued,
+          pendingWhileHungAfterSecond,
+          finalPending,
+          elapsedBeforeSecondMs
+        };
+      });
+
+      assert.strictEqual(timeoutRes.countAfterFirst, 1, '_pendingSaveCount must be 1 while save #1 hangs');
+      assert.strictEqual(timeoutRes.countWithTwoQueued, 2, '_pendingSaveCount must be 2 with save #2 queued');
+      assert.ok(timeoutRes.elapsedBeforeSecondMs >= 7800 && timeoutRes.elapsedBeforeSecondMs < 11000, `Save #2 should start after ~8s, got ${timeoutRes.elapsedBeforeSecondMs}ms`);
+      assert.strictEqual(timeoutRes.r2, true, 'Save #2 must complete and return true despite hung save #1');
+      assert.strictEqual(timeoutRes.pendingWhileHungAfterSecond, 1, '_pendingSaveCount must stay 1 until hung save #1 settles');
+      assert.strictEqual(timeoutRes.r1, false, 'Hung save #1 must receive its own false result once released');
+      assert.strictEqual(timeoutRes.finalPending, 0, '_pendingSaveCount must return to 0 after all saves settle');
+
+      const snap = (await db.collection('tenant_data').doc(TEST_SCHOOL).get()).data();
+      assert.strictEqual(snap.settings.testTimeout2, 'second-after-8s', 'Save #2 must write latest live store to Firestore');
+    });
+
     await browser.close();
   } finally {
     server.close();

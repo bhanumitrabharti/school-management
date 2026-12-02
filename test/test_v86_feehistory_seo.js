@@ -823,15 +823,15 @@ async function runAllTests() {
     assert.strictEqual(parentsHtml.includes('<link rel="canonical" href="https://ctrlshifts.in'), false, 'parents.html has no canonical to marketing');
   });
 
-  await recordTest('SEO-16', 'Version bump to v91 across all required files', async () => {
+  await recordTest('SEO-16', 'Version bump to v92 across all required files', async () => {
     const versionJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'version.json'), 'utf8'));
-    assert.strictEqual(versionJson.version, 'v91', 'version.json must specify v91');
+    assert.strictEqual(versionJson.version, 'v92', 'version.json must specify v92');
 
     const swJs = fs.readFileSync(path.join(ROOT_DIR, 'sw.js'), 'utf8');
-    assert.ok(swJs.includes("const BUILD_VERSION = 'v91';"), 'sw.js must specify v91');
+    assert.ok(swJs.includes("const BUILD_VERSION = 'v92';"), 'sw.js must specify v92');
 
     const appJs = fs.readFileSync(path.join(ROOT_DIR, 'js/app.js'), 'utf8');
-    assert.ok(appJs.includes("window.APP_VERSION = window.APP_VERSION || 'v91';"), 'js/app.js must specify v91');
+    assert.ok(appJs.includes("window.APP_VERSION = window.APP_VERSION || 'v92';"), 'js/app.js must specify v92');
   });
 
   // ========================================================
