@@ -516,12 +516,15 @@ async function runAllTests() {
     // 5. bulk charge log has txnId: newTxn.id
     assert.ok(feesJs.includes('txnId: newTxn.id'), 'newBulkLog must contain txnId: newTxn.id');
 
-    // 6. saveFeeTransaction assigns logEntry.receiptNo BEFORE writing logDocRef inside transaction
+    // 6. saveFeeTransaction assigns logEntry.receiptNo BEFORE writing logDocRef best-effort after transaction
     const assignPos = appJs.indexOf('logEntry.receiptNo = txn.receiptNo');
-    const logDocPos = appJs.indexOf('transaction.set(logDocRef, JSON.parse(JSON.stringify(logEntry)))');
+    const logDocPos = appJs.indexOf('await fs.setDoc(logDocRef, JSON.parse(JSON.stringify(logEntry)))');
+    const txnEndPos = appJs.indexOf("return { alreadyExists: false, txn: txn }");
     assert.ok(assignPos !== -1, 'Must assign logEntry.receiptNo = txn.receiptNo');
-    assert.ok(logDocPos !== -1, 'Must write logDocRef');
-    assert.ok(assignPos < logDocPos, 'logEntry.receiptNo assignment must precede transaction.set(logDocRef, ...)');
+    assert.ok(logDocPos !== -1, 'Must write logDocRef outside transaction via fs.setDoc');
+    assert.ok(txnEndPos !== -1 && logDocPos > txnEndPos, 'logDocRef write must happen AFTER transaction commits');
+    assert.ok(assignPos < logDocPos, 'logEntry.receiptNo assignment must precede fs.setDoc(logDocRef, ...)');
+    assert.strictEqual(appJs.includes('transaction.set(logDocRef'), false, 'fee_activity_logs write must NOT be inside runTransaction');
   });
 
   await recordTest('LOGIC-09', 'Don\'t keep phantom logs: no premature unshift/push and resilient deleteFeeTransaction', async () => {
@@ -820,15 +823,15 @@ async function runAllTests() {
     assert.strictEqual(parentsHtml.includes('<link rel="canonical" href="https://ctrlshifts.in'), false, 'parents.html has no canonical to marketing');
   });
 
-  await recordTest('SEO-16', 'Version bump to v90 across all required files', async () => {
+  await recordTest('SEO-16', 'Version bump to v91 across all required files', async () => {
     const versionJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'version.json'), 'utf8'));
-    assert.strictEqual(versionJson.version, 'v90', 'version.json must specify v90');
+    assert.strictEqual(versionJson.version, 'v91', 'version.json must specify v91');
 
     const swJs = fs.readFileSync(path.join(ROOT_DIR, 'sw.js'), 'utf8');
-    assert.ok(swJs.includes("const BUILD_VERSION = 'v90';"), 'sw.js must specify v90');
+    assert.ok(swJs.includes("const BUILD_VERSION = 'v91';"), 'sw.js must specify v91');
 
     const appJs = fs.readFileSync(path.join(ROOT_DIR, 'js/app.js'), 'utf8');
-    assert.ok(appJs.includes("window.APP_VERSION = window.APP_VERSION || 'v90';"), 'js/app.js must specify v90');
+    assert.ok(appJs.includes("window.APP_VERSION = window.APP_VERSION || 'v91';"), 'js/app.js must specify v91');
   });
 
   // ========================================================

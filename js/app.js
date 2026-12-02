@@ -55,7 +55,7 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v90';
+window.APP_VERSION = window.APP_VERSION || 'v91';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
@@ -95,6 +95,10 @@ window.openStudentProfile = function(studentId) {
 
 
 window.SchoolApp = {
+  _saveQueue: Promise.resolve(),
+  _pendingSaveCount: 0,
+  _lastFeeSaveBlockedReason: null,
+
   // ---------- Data Store ----------
   store: {
     seederVersion: 2,
@@ -570,7 +574,26 @@ window.SchoolApp = {
     };
   },
 
-  save: async function(bypassLoader, options) {
+  save: function(bypassLoader, options) {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem("isImpersonating") === "true") {
+      console.warn("[Security] Write blocked: Super Admin impersonation mode.");
+      this.showToast("View-only mode. Changes not saved during impersonation.", "warning");
+      return Promise.resolve(false);
+    }
+    var self = this;
+    self._pendingSaveCount = (self._pendingSaveCount || 0) + 1;
+    var runSave = function() {
+      return self._executeSave(bypassLoader, options).finally(function() {
+        self._pendingSaveCount = Math.max(0, (self._pendingSaveCount || 1) - 1);
+      });
+    };
+    var current = self._saveQueue || Promise.resolve();
+    var next = current.then(runSave, runSave);
+    self._saveQueue = next.then(function() {}, function() {});
+    return next;
+  },
+
+  _executeSave: async function(bypassLoader, options) {
     if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem("isImpersonating") === "true") {
       console.warn("[Security] Write blocked: Super Admin impersonation mode.");
       this.showToast("View-only mode. Changes not saved during impersonation.", "warning");
@@ -2534,7 +2557,9 @@ window.SchoolApp = {
   },
 
   saveFeeTransaction: async function(txn, bypassLoader, logEntry) {
+    this._lastFeeSaveBlockedReason = null;
     if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem("isImpersonating") === "true") {
+      this._lastFeeSaveBlockedReason = 'impersonating';
       console.warn("[Security] Write blocked: Super Admin impersonation mode.");
       this.showToast("View-only mode. Changes not saved during impersonation.", "warning");
       return false;
@@ -2542,6 +2567,7 @@ window.SchoolApp = {
     // SEC-10: Validate transaction amounts before Firestore write
     var _sec10err = this._validateFeeTransaction(txn);
     if (_sec10err) {
+      this._lastFeeSaveBlockedReason = 'sec10';
       console.error('[Fees SEC-10] Transaction rejected:', _sec10err, txn);
       this.showToast('Transaction validation failed — record not saved.', 'error');
       return false;
@@ -2639,10 +2665,6 @@ window.SchoolApp = {
             updatedTxns.push(JSON.parse(JSON.stringify(txn)));
             transaction.set(docRef, { transactions: updatedTxns });
 
-            if (logDocRef) {
-              transaction.set(logDocRef, JSON.parse(JSON.stringify(logEntry)));
-            }
-
             return { alreadyExists: false, txn: txn };
           });
 
@@ -2686,8 +2708,22 @@ window.SchoolApp = {
             }
           }
 
-          if (self.store.feeActivityLog && !isSubcoll) {
-            await self.save(true);
+          // Best-effort fee_activity_logs write outside the financial transaction
+          if (logDocRef && logEntry) {
+            try {
+              if (finalTxn && finalTxn.receiptNo && !logEntry.receiptNo) {
+                logEntry.receiptNo = finalTxn.receiptNo;
+              }
+              await fs.setDoc(logDocRef, JSON.parse(JSON.stringify(logEntry)));
+            } catch (logErr) {
+              console.warn('[Fees] Best-effort fee_activity_logs write failed (transaction already committed):', logErr);
+            }
+          } else if (self.store.feeActivityLog && !isSubcoll) {
+            try {
+              await self.save(true);
+            } catch (logErr) {
+              console.warn('[Fees] Best-effort root feeActivityLog save failed (transaction already committed):', logErr);
+            }
           }
 
           console.log('[Fees] Successfully saved transaction (id: ' + finalTxn.id + ', receiptNo: ' + (finalTxn.receiptNo || 'none') + ') to fees_years/' + yr + '/months/' + mo);
@@ -2700,40 +2736,35 @@ window.SchoolApp = {
           return f.date && String(f.date).startsWith(ymPrefix);
         });
 
-        if (isSubcoll) {
-          if (logEntry && txn.receiptNo) {
-            logEntry.receiptNo = txn.receiptNo;
-          }
-          var batch = window.firestore.writeBatch(window.db);
-          batch.set(docRef, { transactions: JSON.parse(JSON.stringify(monthTxns)) });
-          if (logEntry && logEntry.id) {
-            var logDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'fee_activity_logs', logEntry.id);
-            batch.set(logDocRef, JSON.parse(JSON.stringify(logEntry)));
-          }
-          var saveFn = () => batch.commit();
-          var success = await this.saveWithRetry(saveFn);
-          if (success) {
-            if (logEntry && logEntry.id) {
-              if (!this.store.feeActivityLog) this.store.feeActivityLog = [];
-              var lIdx = this.store.feeActivityLog.findIndex(function(l) { return l.id === logEntry.id; });
-              if (lIdx !== -1) {
-                this.store.feeActivityLog[lIdx] = logEntry;
-              } else {
-                this.store.feeActivityLog.unshift(logEntry);
-              }
-            }
-            console.log('[Fees] Successfully saved transaction and fee_activity_log via batch.');
-            return true;
-          }
-          return false;
-        }
-
         var saveFn = () => window.firestore.setDoc(docRef, { transactions: JSON.parse(JSON.stringify(monthTxns)) });
         var success = await this.saveWithRetry(saveFn);
         if (success) {
           console.log('[Fees] Successfully saved transaction to fees_years/' + yr + '/months/' + mo);
-          if (this.store.feeActivityLog) {
-            await this.save(true);
+          if (logEntry && logEntry.id) {
+            if (!this.store.feeActivityLog) this.store.feeActivityLog = [];
+            var lIdx = this.store.feeActivityLog.findIndex(function(l) { return l.id === logEntry.id; });
+            if (lIdx !== -1) {
+              this.store.feeActivityLog[lIdx] = logEntry;
+            } else {
+              this.store.feeActivityLog.unshift(logEntry);
+            }
+          }
+          if (isSubcoll && logEntry && logEntry.id) {
+            try {
+              if (txn && txn.receiptNo && !logEntry.receiptNo) {
+                logEntry.receiptNo = txn.receiptNo;
+              }
+              var fallbackLogRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'fee_activity_logs', logEntry.id);
+              await window.firestore.setDoc(fallbackLogRef, JSON.parse(JSON.stringify(logEntry)));
+            } catch (logErr) {
+              console.warn('[Fees] Best-effort fallback fee_activity_logs write failed (transaction already committed):', logErr);
+            }
+          } else if (!isSubcoll && this.store.feeActivityLog) {
+            try {
+              await this.save(true);
+            } catch (logErr) {
+              console.warn('[Fees] Best-effort fallback root feeActivityLog save failed:', logErr);
+            }
           }
           return true;
         }
@@ -2772,12 +2803,20 @@ window.SchoolApp = {
   },
 
   saveFeeTransactions: async function(txns, bypassLoader, logEntries) {
+    this._lastFeeSaveBlockedReason = null;
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem("isImpersonating") === "true") {
+      this._lastFeeSaveBlockedReason = 'impersonating';
+      console.warn("[Security] Write blocked: Super Admin impersonation mode.");
+      this.showToast("View-only mode. Changes not saved during impersonation.", "warning");
+      return false;
+    }
     if (!Array.isArray(txns) || txns.length === 0) return true;
     // SEC-10: Validate every transaction before any write
     var self = this;
     for (var _vi = 0; _vi < txns.length; _vi++) {
       var _sec10bulkErr = self._validateFeeTransaction(txns[_vi]);
       if (_sec10bulkErr) {
+        self._lastFeeSaveBlockedReason = 'sec10';
         console.error('[Fees SEC-10] Bulk transaction rejected:', _sec10bulkErr, txns[_vi]);
         self.showToast('Transaction validation failed — records not saved.', 'error');
         return false;
@@ -2839,32 +2878,35 @@ window.SchoolApp = {
         }
         console.log('[Fees] Bulk saved ' + txns.length + ' transactions across months.');
 
-        // Subcollection write for all v2 / restructured / feeLogMigrated schools
+        // Subcollection write for all v2 / restructured / feeLogMigrated schools (best-effort; never fail committed txns)
         var isSubcoll = this.isFeeLogSubcollection(currentSchoolId);
         if (isSubcoll) {
           if (Array.isArray(logEntries) && logEntries.length > 0) {
-            var batch = window.firestore.writeBatch(window.db);
-            var opCount = 0;
-            for (var li = 0; li < logEntries.length; li++) {
-              var le = logEntries[li];
-              if (le && le.id) {
-                var lDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'fee_activity_logs', le.id);
-                batch.set(lDocRef, JSON.parse(JSON.stringify(le)));
-                opCount++;
-                if (opCount >= 400) {
-                  await batch.commit();
-                  batch = window.firestore.writeBatch(window.db);
-                  opCount = 0;
+            try {
+              var batch = window.firestore.writeBatch(window.db);
+              var opCount = 0;
+              for (var li = 0; li < logEntries.length; li++) {
+                var le = logEntries[li];
+                if (le && le.id) {
+                  var lDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'fee_activity_logs', le.id);
+                  batch.set(lDocRef, JSON.parse(JSON.stringify(le)));
+                  opCount++;
+                  if (opCount >= 400) {
+                    await batch.commit();
+                    batch = window.firestore.writeBatch(window.db);
+                    opCount = 0;
+                  }
                 }
               }
+              if (opCount > 0) {
+                await batch.commit();
+              }
+              console.log('[Fees] Bulk saved ' + logEntries.length + ' fee logs to subcollection.');
+            } catch (logErr) {
+              console.warn('[Fees] Best-effort bulk fee_activity_logs write failed (transactions already committed):', logErr);
             }
-            if (opCount > 0) {
-              await batch.commit();
-            }
-            console.log('[Fees] Bulk saved ' + logEntries.length + ' fee logs to subcollection.');
           }
 
-          // In-memory feeActivityLog synchronization ONLY after successful write
           if (Array.isArray(logEntries) && logEntries.length > 0) {
             if (!self.store.feeActivityLog) self.store.feeActivityLog = [];
             var existingLogMap = new Map();
@@ -2889,7 +2931,11 @@ window.SchoolApp = {
           });
         }
         if (self.store.feeActivityLog) {
-          await self.save(true);
+          try {
+            await self.save(true);
+          } catch (logErr) {
+            console.warn('[Fees] Best-effort bulk root feeActivityLog save failed (transactions already committed):', logErr);
+          }
         }
         return true;
       } catch (err) {
@@ -2933,7 +2979,9 @@ window.SchoolApp = {
   },
 
   deleteFeeTransaction: async function(txnId, txnDate, bypassLoader) {
+    this._lastFeeSaveBlockedReason = null;
     if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem("isImpersonating") === "true") {
+      this._lastFeeSaveBlockedReason = 'impersonating';
       console.warn("[Security] Write blocked: Super Admin impersonation mode.");
       this.showToast("View-only mode. Changes not saved during impersonation.", "warning");
       return false;
@@ -3744,6 +3792,9 @@ window.SchoolApp = {
           var preservedExamMarks = (self.store && self.store.examMarks && Object.keys(self.store.examMarks).length > 0 && (!parsed.examMarks || Object.keys(parsed.examMarks).length === 0)) ? self.store.examMarks : {};
 
           var isV2 = (parsed.settings && parsed.settings.storageVersion >= 2);
+          var preservedPendingSettings = (firstResolveCalled && self._pendingSaveCount > 0 && self.store && self.store.settings)
+            ? JSON.parse(JSON.stringify(self.store.settings))
+            : null;
           var preservedTeacherAttendance = (isV2 && self.store && Array.isArray(self.store.teacherAttendance) && self.store.teacherAttendance.length > 0) ? self.store.teacherAttendance : null;
           var preservedNotices = (isV2 && self.store && Array.isArray(self.store.notices) && self.store.notices.length > 0) ? self.store.notices : null;
           var preservedNotifications = (isV2 && self.store && Array.isArray(self.store.notifications) && self.store.notifications.length > 0) ? self.store.notifications : null;
@@ -3753,6 +3804,9 @@ window.SchoolApp = {
           self.store = Object.assign(self.getInitialStore(), parsed, {
             currentSchoolId: schoolId
           });
+          if (preservedPendingSettings) {
+            self.store.settings = preservedPendingSettings;
+          }
           self.store.schools = preservedSchools;
           if (preservedStudents) self.store.students = preservedStudents;
           if (preservedFees.length > 0) self.store.fees = preservedFees;

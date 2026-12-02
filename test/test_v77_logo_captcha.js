@@ -459,11 +459,15 @@ async function runAllTests() {
       // Click Remove Logo
       await page.click('#logo-preview button.btn-danger');
 
-      // Wait for removed status
+      // Wait for removeLogo status & save queue completion
       await page.waitForFunction(() => {
-        const el = document.getElementById('logo-preview');
-        return el && el.innerText.includes('No logo uploaded');
-      }, { timeout: 8000 });
+        const statusEl = document.getElementById('logo-status-container');
+        const previewEl = document.getElementById('logo-preview');
+        const app = window.SchoolApp;
+        return statusEl && statusEl.innerText.includes('Logo removed') &&
+          previewEl && previewEl.innerText.includes('No logo uploaded') &&
+          (!app || !app._pendingSaveCount);
+      }, { timeout: 10000 });
 
       // Verify sidebar logo hidden
       const sidebarVisible = await page.evaluate(() => {

@@ -56,7 +56,7 @@
   function getSchoolName() {
     var s = getSettings();
     var store = getStore();
-    return s.schoolName || (s.schoolInfo && s.schoolInfo.name) || (store.matchedSchool && store.matchedSchool.school_name) || 'Pitthu School';
+    return s.schoolName || (s.schoolInfo && s.schoolInfo.name) || (store.matchedSchool && store.matchedSchool.school_name) || 'School';
   }
 
   function getSchoolLogo() {

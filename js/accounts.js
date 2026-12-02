@@ -5594,6 +5594,7 @@
 
         var curGoLive = s.goLiveDate || '';
         var goLiveInput = document.getElementById('settings-golive-date');
+        var currentFY = this.getFinancialYear(null, fyMonth);
         var newGoLive = isGoLivePendingBackfill ? '' : ((goLiveInput && !goLiveInput.disabled) ? goLiveInput.value : (curGoLive || (currentFY.split('-')[0] + '-04-01')));
 
         var isDigitalSaved = !!s.feeDigitalAccount;

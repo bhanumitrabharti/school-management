@@ -6,6 +6,10 @@
 
 (function() {
 
+  function isImpersonatingViewOnly() {
+    return typeof sessionStorage !== 'undefined' && sessionStorage.getItem('isImpersonating') === 'true';
+  }
+
   // --- Fee Due-Date & Overdue Lifecycle Helpers ---
   function formatFeeMonth(monthKey) {
     if (!monthKey) return '';
@@ -498,7 +502,7 @@
     allRecords.forEach(function(f) {
       if (f.type !== 'due') return;
       var amt = parseFloat(f.amount || 0);
-      if (amt <= 0 || f.isVoided) return;
+      if (amt <= 0 || f.isVoided || f.isReversal) return;
       var bp = f.billingPeriod || (f.date ? f.date.substring(0, 7) : '');
       var head = f.feeHeadId || 'fh_tuition';
       var key = head + '::' + bp;
@@ -507,7 +511,7 @@
       dues.push(f);
     });
 
-    var payments = allRecords.filter(function(f) { return f.type === 'payment' && !f.isVoided; });
+    var payments = allRecords.filter(function(f) { return f.type === 'payment' && !f.isVoided && !f.isReversal; });
 
     var totalCharged = dues.reduce(function(sum, d) { return sum + (Number(d.amount) || 0); }, 0);
     var totalPaid = payments.reduce(function(sum, p) { return sum + (Number(p.amount) || 0); }, 0);
@@ -1682,7 +1686,8 @@
 
     var dataContainer = document.getElementById('fees-data-container');
     var currentRenderedRole = container.getAttribute('data-rendered-role');
-    var userRole = isAdmin ? 'admin' : 'teacher';
+    var isImpersonating = isImpersonatingViewOnly();
+    var userRole = (isAdmin ? 'admin' : 'teacher') + (isImpersonating ? '-readonly' : '');
 
     if (!dataContainer || currentRenderedRole !== userRole) {
       container.setAttribute('data-rendered-role', userRole);
@@ -1692,7 +1697,7 @@
       shellHtml += '<h2>Fee Management</h2>';
       shellHtml += '<div class="header-actions">';
       if (isAdmin) {
-        shellHtml += '<button class="btn btn-primary" id="bulk-charge-fee-btn"><span class="material-icons-round">campaign</span> Bulk Charge Class</button>';
+        shellHtml += '<button class="btn btn-primary" id="bulk-charge-fee-btn"' + (isImpersonating ? ' disabled title="View-only in impersonation mode"' : '') + '><span class="material-icons-round">campaign</span> Bulk Charge Class</button>';
         shellHtml += '<button class="btn btn-secondary bulk-fee-reminders-btn" id="bulk-fee-reminders-btn" style="background:#25D366; color:#fff; border:none; display:inline-flex; align-items:center; gap:6px;"><span class="material-icons-round" style="font-size:18px">campaign</span> 📢 Send Bulk Fee Reminders</button>';
         shellHtml += '<button class="btn btn-secondary" id="fees-export-pdf-btn" style="display: none;"><span class="material-icons-round">picture_as_pdf</span> Export PDF</button>';
         shellHtml += '<button class="btn btn-secondary" id="fees-export-excel-btn" style="display: none;"><span class="material-icons-round">grid_on</span> Export Excel</button>';
@@ -1971,10 +1976,10 @@
           html += '<td><span class="badge ' + badgeColor + '">₹' + stats.outstanding.toLocaleString('en-IN') + '</span></td>';
 
           html += '<td><div class="table-actions">';
-          html += '<button class="btn-icon fees-collect-btn" data-id="' + s.id + '" title="Record Fee Payment" style="color:var(--success)"><span class="material-icons-round">payments</span></button>';
+          html += '<button class="btn-icon fees-collect-btn" data-id="' + s.id + '"' + (isImpersonating ? ' disabled title="View-only in impersonation mode"' : ' title="Record Fee Payment"') + ' style="color:var(--success)"><span class="material-icons-round">payments</span></button>';
           html += '<button class="btn-icon fees-ledger-btn" data-id="' + s.id + '" title="View Fee Ledger" style="color:var(--accent-secondary)"><span class="material-icons-round">receipt_long</span></button>';
           if (isAdmin) {
-            html += '<button class="btn-icon fees-charge-btn" data-id="' + s.id + '" title="Add Custom Charge/Fine" style="color:var(--accent-primary-light)"><span class="material-icons-round">add_card</span></button>';
+            html += '<button class="btn-icon fees-charge-btn" data-id="' + s.id + '"' + (isImpersonating ? ' disabled title="View-only in impersonation mode"' : ' title="Add Custom Charge/Fine"') + ' style="color:var(--accent-primary-light)"><span class="material-icons-round">add_card</span></button>';
           }
           html += '<button class="btn-icon fees-reminder-btn" data-id="' + s.id + '" title="Send Fee Reminder (WhatsApp / SMS)" style="color:#25D366"><span class="material-icons-round">campaign</span></button>';
           html += '</div></td></tr>';
@@ -2569,7 +2574,9 @@
         SchoolApp.showToast('Transaction voided and reversal recorded successfully.', 'success');
         return true;
       } else {
-        SchoolApp.showToast('Failed to persist reversal.', 'error');
+        if (!SchoolApp._lastFeeSaveBlockedReason) {
+          SchoolApp.showToast('Failed to persist reversal.', 'error');
+        }
         return false;
       }
     } catch (err) {
@@ -2582,6 +2589,10 @@
   }
 
   function showVoidTransactionModal(txnId, studentId) {
+    if (isImpersonatingViewOnly()) {
+      SchoolApp.showToast('View-only mode. Changes not saved during impersonation.', 'warning');
+      return;
+    }
     if (!SchoolApp.isAdmin()) {
       SchoolApp.showToast('Access Denied: Only administrators can void transactions.', 'error');
       return;
@@ -2679,7 +2690,7 @@
 
     var settings = SchoolApp.store.settings || {};
     var schoolInfo = settings.schoolInfo || SchoolApp.store.schoolInfo || {};
-    var schoolName = schoolInfo.name || settings.schoolName || settings.name || 'Pitthu Academy';
+    var schoolName = schoolInfo.name || settings.schoolName || settings.name || 'School';
     var schoolAddress = schoolInfo.address || settings.address || '';
     var schoolPhone = schoolInfo.phone || settings.phone || schoolInfo.contact || '';
     var schoolEmail = schoolInfo.email || settings.email || '';
@@ -3131,8 +3142,9 @@
             bodyHTML += '<button class="btn-icon profile-print-receipt-btn" data-student-id="' + studentId + '" data-txn-id="' + t.id + '" title="Print Fee Receipt PDF" style="color:var(--accent-secondary); min-width:30px; min-height:30px;"><span class="material-icons-round" style="font-size:18px">description</span></button>';
             bodyHTML += '<button class="btn-icon profile-whatsapp-receipt-btn" data-student-id="' + studentId + '" data-txn-id="' + t.id + '" data-amount="' + t.amount + '" data-mode="' + (t.mode || 'Cash') + '" title="Send WhatsApp Receipt" style="color:#25D366; min-width:30px; min-height:30px;"><span class="material-icons-round" style="font-size:18px">send</span></button>';
           }
+          var profileImpersonating = isImpersonatingViewOnly();
           if (isAdmin) {
-            bodyHTML += '<button class="btn-icon profile-void-txn-btn" data-id="' + t.id + '" data-student-id="' + studentId + '" title="Undo / Reverse Transaction" style="color:var(--danger); min-width:30px; min-height:30px;"><span class="material-icons-round" style="font-size:17px">undo</span></button>';
+            bodyHTML += '<button class="btn-icon profile-void-txn-btn" data-id="' + t.id + '" data-student-id="' + studentId + '"' + (profileImpersonating ? ' disabled title="View-only in impersonation mode"' : ' title="Undo / Reverse Transaction"') + ' style="color:var(--danger); min-width:30px; min-height:30px;"><span class="material-icons-round" style="font-size:17px">undo</span></button>';
           }
           bodyHTML += '</div></td>';
           bodyHTML += '</tr>';
@@ -3157,9 +3169,10 @@
     if (isAdmin && statement.netDue > 0) {
       footerHTML += '    <button class="btn btn-secondary" id="profile-reminder-btn" style="background:#25D366; color:#fff; border:none; display:inline-flex; align-items:center; gap:6px;"><span class="material-icons-round" style="font-size:16px">campaign</span> Send Reminder</button>';
     }
+    var profileFooterImpersonating = isImpersonatingViewOnly();
     if (isAdmin) {
-      footerHTML += '    <button class="btn btn-secondary" id="profile-add-charge-btn" style="display:inline-flex; align-items:center; gap:6px;"><span class="material-icons-round" style="font-size:16px">add_card</span> Add Due / Fine</button>';
-      footerHTML += '    <button class="btn btn-primary" id="profile-collect-btn" style="display:inline-flex; align-items:center; gap:6px;"><span class="material-icons-round" style="font-size:16px">payments</span> Record Payment</button>';
+      footerHTML += '    <button class="btn btn-secondary" id="profile-add-charge-btn"' + (profileFooterImpersonating ? ' disabled title="View-only in impersonation mode"' : '') + ' style="display:inline-flex; align-items:center; gap:6px;"><span class="material-icons-round" style="font-size:16px">add_card</span> Add Due / Fine</button>';
+      footerHTML += '    <button class="btn btn-primary" id="profile-collect-btn"' + (profileFooterImpersonating ? ' disabled title="View-only in impersonation mode"' : '') + ' style="display:inline-flex; align-items:center; gap:6px;"><span class="material-icons-round" style="font-size:16px">payments</span> Record Payment</button>';
     }
     footerHTML += '  </div>';
     footerHTML += '</div>';
@@ -3391,6 +3404,10 @@
   }
 
   function showPaymentModal(studentId) {
+    if (isImpersonatingViewOnly()) {
+      SchoolApp.showToast('View-only mode. Changes not saved during impersonation.', 'warning');
+      return;
+    }
     if (!SchoolApp.isAdmin()) {
       SchoolApp.showToast('Access denied.', 'error');
       return;
@@ -3898,7 +3915,9 @@
           } finally {
             if (!success) {
               resetSubmittingState();
-              SchoolApp.showToast('Payment not saved — check the Payment History before retrying', 'error');
+              if (!SchoolApp._lastFeeSaveBlockedReason) {
+                SchoolApp.showToast('Payment not saved — check the Payment History before retrying', 'error');
+              }
             }
           }
         };
@@ -3926,6 +3945,10 @@
   }
 
   function showSingleChargeModal(studentId) {
+    if (isImpersonatingViewOnly()) {
+      SchoolApp.showToast('View-only mode. Changes not saved during impersonation.', 'warning');
+      return;
+    }
     var s = SchoolApp.store.students.find(function(x) { return x.id === studentId; });
     if (!s) return;
 
@@ -4073,6 +4096,10 @@
   }
 
   function showBulkChargeModal() {
+    if (isImpersonatingViewOnly()) {
+      SchoolApp.showToast('View-only mode. Changes not saved during impersonation.', 'warning');
+      return;
+    }
     var feeHeads = getActiveFeeHeads();
     var settings = SchoolApp.store.settings || {};
     var classes = settings.classes || (settings.schoolInfo && settings.schoolInfo.classes) || [];
@@ -4605,6 +4632,7 @@
   SchoolApp.sendWhatsAppReceipt = sendWhatsAppReceipt;
   SchoolApp.getStudentPendingDuesByHead = getStudentPendingDuesByHead;
   SchoolApp.getStudentLedger = getStudentLedger;
+  SchoolApp.generateFeeStatement = generateFeeStatement;
   SchoolApp.getStudentFeeStats = getStudentFeeStats;
   SchoolApp.openStudentFinancialProfile = openStudentFinancialProfile;
   SchoolApp.voidFeeTransaction = voidFeeTransaction;
@@ -4631,6 +4659,7 @@
     voidFeeTransaction: voidFeeTransaction,
     sendWhatsAppReceipt: sendWhatsAppReceipt,
     getStudentPendingDuesByHead: getStudentPendingDuesByHead,
+    generateFeeStatement: generateFeeStatement,
     getStudentLedger: getStudentLedger,
     cleanup: function() {
       console.log("Fees module unmounted/cleaned up.");
