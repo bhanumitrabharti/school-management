@@ -86,8 +86,9 @@ body {
   color: var(--ink);
 }
 .brand img {
-  width: 36px;
-  height: auto;
+  height: 36px;
+  width: auto;
+  object-fit: contain;
 }
 .brand-name {
   font-weight: 800;
@@ -676,11 +677,7 @@ body {
 <header class="header">
   <div class="header-wrap">
     <a href="/" class="brand">
-      <img src="assets/brand/pitthu-mark.svg" alt="Pitthu Logo" width="36" height="36">
-      <div>
-        <div class="brand-name">Pitthu</div>
-        <div class="brand-sub">by Ctrl Shift Solutions</div>
-      </div>
+      <img src="assets/brand/pitthu-logo-horizontal.png" srcset="assets/brand/pitthu-logo-horizontal.png 1x, assets/brand/pitthu-logo-horizontal@2x.png 2x" alt="Pitthu — School ERP by Ctrl Shift Solutions" width="127" height="36">
     </a>
     <div class="header-right">
       <a href="landing.html#demo">Need Help?</a>
@@ -963,6 +960,13 @@ body {
   </div>
 </main>
 
-<script src="js/register.js?v=v89"></script>
+<footer style="text-align:center;padding:24px 20px;border-top:1px solid var(--line);background:var(--surface);">
+  <a href="/" style="display:inline-block;margin-bottom:8px;">
+    <img src="assets/brand/pitthu-logo-full.png" srcset="assets/brand/pitthu-logo-full.png 1x, assets/brand/pitthu-logo-full@2x.png 2x" alt="Pitthu — School ERP by Ctrl Shift Solutions" width="114" height="56" style="height:56px;width:auto;">
+  </a>
+  <div style="font-size:0.82rem;color:var(--muted);">© 2026 Ctrl Shift Solutions. All rights reserved.</div>
+</footer>
+
+<script src="js/register.js?v=v90"></script>
 </body>
 </html>

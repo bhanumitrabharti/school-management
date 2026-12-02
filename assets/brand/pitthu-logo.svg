@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 120" width="340" height="120" role="img" aria-label="Pitthu logo">
-  <rect width="340" height="120" rx="20" fill="#FFFFFF"/>
-  <!-- Stacked Pitthu stones mark -->
-  <rect x="43" y="23" width="42" height="20" rx="10" fill="#F97316"/>
-  <rect x="33" y="49" width="62" height="21" rx="10.5" fill="#1E3A8A"/>
-  <rect x="24" y="76" width="80" height="22" rx="11" fill="#1E3A8A"/>
-  <!-- Wordmark -->
-  <text x="122" y="81" fill="#1E3A8A" font-family="'Nunito', 'Varela Round', 'Plus Jakarta Sans', 'Segoe UI Rounded', ui-rounded, system-ui, -apple-system, sans-serif" font-size="60" font-weight="800" letter-spacing="-1">Pitthu</text>
-</svg>
