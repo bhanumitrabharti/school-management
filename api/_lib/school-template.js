@@ -2,7 +2,7 @@
 
 /**
  * Canonical School Template & Constants (CommonJS)
- * Single source of truth for Paathshala ERP school documents across
+ * Single source of truth for Pitthu School ERP school documents across
  * Self-Service Onboarding and Super Admin creation.
  */
 

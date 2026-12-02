@@ -1,7 +1,7 @@
 /**
  * js/parents.js
- * Paathshala Parent Portal — Lightweight Client Controller
- * Version: v88
+ * Pitthu Parent Portal — Lightweight Client Controller
+ * Version: v89
  *
  * Handles:
  *   - Turnstile verification

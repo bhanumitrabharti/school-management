@@ -47,7 +47,7 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Request body is empty' });
   }
 
-  const message = `🔔 *NEW LEAD — Paathshala*
+  const message = `🔔 *NEW LEAD — Pitthu*
 
 🏫 School: ${body.schoolName || 'N/A'}
 👤 Name: ${body.ownerName || 'N/A'}

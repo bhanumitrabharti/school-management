@@ -37,6 +37,10 @@ if (!admin.apps.length) {
 const db = admin.firestore();
 const DUMMY_SCHOOL = 'dummy_test_school_isolated';
 const TEST_PORT = 3488;
+const NOW = new Date();
+const CUR_YEAR = String(NOW.getFullYear());
+const CUR_MONTH = String(NOW.getMonth() + 1).padStart(2, '0');
+const CUR_DATE = `${CUR_YEAR}-${CUR_MONTH}-01`;
 
 async function startLocalServer() {
   const app = express();
@@ -117,7 +121,7 @@ async function seedEmulator() {
     status: 'Active'
   }, { merge: true });
 
-  // 5. Initial due in month doc (fees_years/2026/months/11)
+  // 5. Initial due in current month doc
   const dueTxn = {
     id: 'due_init_01',
     type: 'due',
@@ -125,13 +129,13 @@ async function seedEmulator() {
     amount: 10000,
     grossAmount: 10000,
     discount: 0,
-    date: '2026-11-01',
-    timestamp: '2026-11-01T10:00:00.000Z',
+    date: CUR_DATE,
+    timestamp: `${CUR_DATE}T10:00:00.000Z`,
     feeHeadId: 'fh_tuition',
     feeHeadName: 'Tuition Fee',
-    description: 'November Tuition Due'
+    description: 'Monthly Tuition Due'
   };
-  await docRef.collection('fees_years').doc('2026').collection('months').doc('11').set({
+  await docRef.collection('fees_years').doc(CUR_YEAR).collection('months').doc(CUR_MONTH).set({
     transactions: [dueTxn]
   });
 
@@ -231,8 +235,8 @@ async function runHotfixTests() {
 
     // Verify Firestore Month Doc
     const monthDoc1 = await db.collection('tenant_data').doc(DUMMY_SCHOOL)
-      .collection('fees_years').doc('2026').collection('months').doc('11').get();
-    assert.ok(monthDoc1.exists, 'Month doc 2026/11 must exist');
+      .collection('fees_years').doc(CUR_YEAR).collection('months').doc(CUR_MONTH).get();
+    assert.ok(monthDoc1.exists, `Month doc ${CUR_YEAR}/${CUR_MONTH} must exist`);
     const txns1 = monthDoc1.data().transactions || [];
     const standardPaymentTxn = txns1.find(t => t.type === 'payment' && t.amount === 1500);
     assert.ok(standardPaymentTxn, 'Month doc must contain payment txn of ₹1500');
@@ -284,7 +288,7 @@ async function runHotfixTests() {
 
     // Verify Firestore Month Doc for discount payment
     const monthDoc2 = await db.collection('tenant_data').doc(DUMMY_SCHOOL)
-      .collection('fees_years').doc('2026').collection('months').doc('11').get();
+      .collection('fees_years').doc(CUR_YEAR).collection('months').doc(CUR_MONTH).get();
     const txns2 = monthDoc2.data().transactions || [];
     const discountPaymentTxn = txns2.find(t => t.type === 'payment' && t.amount === 800 && t.discount === 200);
     assert.ok(discountPaymentTxn, 'Month doc must contain discount payment txn of ₹800 (net)');
@@ -327,7 +331,7 @@ async function runHotfixTests() {
 
     // Verify Firestore Month Doc for void & reversal
     const monthDoc3 = await db.collection('tenant_data').doc(DUMMY_SCHOOL)
-      .collection('fees_years').doc('2026').collection('months').doc('11').get();
+      .collection('fees_years').doc(CUR_YEAR).collection('months').doc(CUR_MONTH).get();
     const txns3 = monthDoc3.data().transactions || [];
     const originalTxnVoided = txns3.find(t => t.id === standardPaymentTxn.id);
     assert.strictEqual(originalTxnVoided.isVoided, true, 'Original transaction must be marked isVoided: true');
@@ -364,7 +368,7 @@ async function runHotfixTests() {
 
     // Verify Firestore Month Doc for bulk charge due
     const monthDoc4 = await db.collection('tenant_data').doc(DUMMY_SCHOOL)
-      .collection('fees_years').doc('2026').collection('months').doc('11').get();
+      .collection('fees_years').doc(CUR_YEAR).collection('months').doc(CUR_MONTH).get();
     const txns4 = monthDoc4.data().transactions || [];
     const bulkDueTxn = txns4.find(t => t.type === 'due' && t.description === 'Annual Science Exhibition Fee');
     assert.ok(bulkDueTxn, 'Month doc must contain new bulk due charge');

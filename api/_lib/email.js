@@ -102,11 +102,11 @@ async function sendOtpEmail({ email, otp, schoolName }) {
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 580px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
       <div style="text-align: center; margin-bottom: 24px;">
-        <h2 style="color: #2563eb; margin: 0 0 6px 0;">Paathshala ERP</h2>
+        <h2 style="color: #2563eb; margin: 0 0 6px 0;">Pitthu School ERP</h2>
         <p style="color: #64748b; font-size: 14px; margin: 0;">School Management Cloud Platform</p>
       </div>
       <p style="font-size: 15px; color: #1e293b; line-height: 1.5;">Dear School Leader,</p>
-      <p style="font-size: 15px; color: #1e293b; line-height: 1.5;">Thank you for registering <strong>${escapeHTML(schoolName || 'your school')}</strong> on Paathshala ERP. Please use the following 6-digit verification code to complete your registration:</p>
+      <p style="font-size: 15px; color: #1e293b; line-height: 1.5;">Thank you for registering <strong>${escapeHTML(schoolName || 'your school')}</strong> on Pitthu School ERP. Please use the following 6-digit verification code to complete your registration:</p>
       
       <div style="text-align: center; margin: 32px 0;">
         <div style="display: inline-block; font-size: 36px; font-weight: 800; letter-spacing: 8px; color: #1e40af; background: #eff6ff; padding: 14px 28px; border-radius: 10px; border: 2px dashed #93c5fd;">
@@ -126,9 +126,9 @@ async function sendOtpEmail({ email, otp, schoolName }) {
   `;
 
   await transporter.sendMail({
-    from: `"Paathshala Onboarding" <${senderEmail}>`,
+    from: `"Pitthu Onboarding" <${senderEmail}>`,
     to: email,
-    subject: `Your Verification Code: ${otp} — Paathshala ERP`,
+    subject: `Your Verification Code: ${otp} — Pitthu School ERP`,
     text: `Your verification code for ${schoolName || 'your school'} is: ${otp}. It expires in 10 minutes.`,
     html: html
   });
@@ -163,12 +163,12 @@ async function sendWelcomeEmail({ email, schoolName, subdomain, adminUsername })
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 28px; border: 1px solid #e2e8f0; border-radius: 14px; background: #ffffff;">
       <div style="text-align: center; margin-bottom: 24px;">
-        <h2 style="color: #2563eb; margin: 0 0 6px 0;">Welcome to Paathshala ERP!</h2>
+        <h2 style="color: #2563eb; margin: 0 0 6px 0;">Welcome to Pitthu School ERP!</h2>
         <p style="color: #64748b; font-size: 14px; margin: 0;">Your School ERP is live and ready</p>
       </div>
 
       <p style="font-size: 15px; color: #1e293b; line-height: 1.6;">Dear Admin,</p>
-      <p style="font-size: 15px; color: #1e293b; line-height: 1.6;">Congratulations! <strong>${escapeHTML(schoolName)}</strong> has been successfully onboarded with enterprise-grade features on Paathshala ERP.</p>
+      <p style="font-size: 15px; color: #1e293b; line-height: 1.6;">Congratulations! <strong>${escapeHTML(schoolName)}</strong> has been successfully onboarded with enterprise-grade features on Pitthu School ERP.</p>
       
       <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px 20px; margin: 24px 0;">
         <h4 style="margin: 0 0 12px 0; color: #0f172a; font-size: 15px;">Your ERP Access Details:</h4>
@@ -209,9 +209,9 @@ async function sendWelcomeEmail({ email, schoolName, subdomain, adminUsername })
   `;
 
   await transporter.sendMail({
-    from: `"Paathshala Team" <${senderEmail}>`,
+    from: `"Pitthu Team" <${senderEmail}>`,
     to: email,
-    subject: `Your School ERP is Ready: ${schoolName} — Paathshala`,
+    subject: `Your School ERP is Ready: ${schoolName} — Pitthu`,
     text: `Your school ${schoolName} ERP is live at ${erpUrl}. Admin username: ${adminUsername}.`,
     html: html
   });
@@ -254,12 +254,12 @@ async function sendStorageAlertEmail({ schoolId, schoolName, rootSizeKB, pctOf1M
         <tr><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; font-weight: bold;">Root Doc Size:</td><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; color: #dc2626; font-weight: bold;">${rootSizeKB} KB (${pctOf1MB}% of 1 MiB)</td></tr>
         <tr><td style="padding: 8px; border-bottom: 1px solid #e2e8f0; font-weight: bold;">Action Required:</td><td style="padding: 8px; border-bottom: 1px solid #e2e8f0;">Run <code>node scripts/migrate-root-doc.js --school ${escapeHTML(schoolId)} --apply</code> to migrate legacy collections and reduce document size.</td></tr>
       </table>
-      <p style="font-size: 13px; color: #64748b; margin-top: 24px;">This is an automated system health alert from Paathshala ERP Cloud.</p>
+      <p style="font-size: 13px; color: #64748b; margin-top: 24px;">This is an automated system health alert from Pitthu ERP Cloud.</p>
     </div>
   `;
 
   await transporter.sendMail({
-    from: `"Paathshala Storage Monitor" <${senderEmail}>`,
+    from: `"Pitthu Storage Monitor" <${senderEmail}>`,
     to: alertRecipient,
     subject: `🚨 Storage Warning: ${schoolName || schoolId} is at ${rootSizeKB} KB (${pctOf1MB}% of 1 MiB)`,
     text: `Storage Warning for ${schoolName || schoolId}: root document is ${rootSizeKB} KB (${pctOf1MB}% of 1 MiB). Please run migration.`,

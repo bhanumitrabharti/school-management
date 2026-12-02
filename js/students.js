@@ -2033,7 +2033,7 @@
           return;
         }
 
-        // Class normalization — a class that doesn't exist in Paathshala yet is
+        // Class normalization — a class that doesn't exist in Pitthu yet is
         // held OUT of the import (not silently written with a bad value) until
         // the admin either creates it here or fixes the source file.
         var rawClass = student.class;
@@ -2157,7 +2157,7 @@
             if (!uniqueClasses[key]) uniqueClasses[key] = [];
             uniqueClasses[key].push(item);
           });
-          html += '<div><span style="font-weight:700; color:#EF4444;">Class does not exist in Paathshala:</span>';
+          html += '<div><span style="font-weight:700; color:#EF4444;">Class does not exist in Pitthu:</span>';
           Object.keys(uniqueClasses).forEach(function(rawClass) {
             var items = uniqueClasses[rawClass];
             html += '<div style="margin:4px 0 6px 8px; padding:6px 8px; background:rgba(239,68,68,0.06); border:1px solid rgba(239,68,68,0.2); border-radius:6px;">';
@@ -2229,13 +2229,13 @@
       // Section: Column Mapping Detected
       html += '<div>';
       html += '<h4 style="margin:0 0 8px 0; font-size:14px; font-weight:700; display:flex; align-items:center; gap:6px;"><span class="material-icons-round" style="font-size:18px; color:var(--primary);">view_column</span> Column Mapping Detected</h4>';
-      html += '<p style="margin:0 0 10px 0; font-size:12px; color:var(--text-secondary);">Your Column &rarr; Paathshala Field. Each row has a dropdown to override if auto-detection is wrong.</p>';
+      html += '<p style="margin:0 0 10px 0; font-size:12px; color:var(--text-secondary);">Your Column &rarr; Pitthu Field. Each row has a dropdown to override if auto-detection is wrong.</p>';
 
       html += '<div style="border:1px solid var(--border-color); border-radius:8px; overflow:hidden; background:var(--bg-glass, rgba(255,255,255,0.02));">';
       html += '<table class="table" style="margin:0; width:100%; font-size:12px;">';
       html += '<thead><tr style="background:rgba(255,255,255,0.04); border-bottom:1px solid var(--border-color);">';
       html += '<th style="padding:8px 12px; text-align:left;">Your Column</th>';
-      html += '<th style="padding:8px 12px; text-align:left;">Paathshala Field</th>';
+      html += '<th style="padding:8px 12px; text-align:left;">Pitthu Field</th>';
       html += '<th style="padding:8px 12px; text-align:center; width:130px;">Detection</th>';
       html += '</tr></thead><tbody>';
 

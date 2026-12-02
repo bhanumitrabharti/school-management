@@ -56,7 +56,7 @@
   function getSchoolName() {
     var s = getSettings();
     var store = getStore();
-    return s.schoolName || (s.schoolInfo && s.schoolInfo.name) || (store.matchedSchool && store.matchedSchool.school_name) || 'Paathshala School';
+    return s.schoolName || (s.schoolInfo && s.schoolInfo.name) || (store.matchedSchool && store.matchedSchool.school_name) || 'Pitthu School';
   }
 
   function getSchoolLogo() {
@@ -1790,7 +1790,7 @@
         '<html>' +
         '<head>' +
         '  <meta charset="UTF-8">' +
-        '  <title>Document Print - Paathshala ERP</title>' +
+        '  <title>Document Print - Pitthu ERP</title>' +
         '  <style>' +
         '    @page { size: A4 ' + orientation + '; margin: ' + pageMargin + '; }' +
         '    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }' +

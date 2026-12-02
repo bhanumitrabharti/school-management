@@ -2,7 +2,7 @@
 
 /**
  * POST /api/chat
- * Gemini AI chatbot proxy for the Paathshala ERP.
+ * Gemini AI chatbot proxy for the Pitthu School ERP.
  *
  * SECURITY (SEC-13 + SEC-14):
  *   - SEC-13: error.stack removed from API responses (never expose server internals to clients).

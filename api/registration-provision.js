@@ -199,7 +199,7 @@ module.exports = async function handler(req, res) {
 
   // C8: Dispatch Telegram Notification
   const erpUrl = `https://${subdomain}.ctrlshifts.in`;
-  const tgMsg = `🎉 *School Provisioned Successfully!*
+  const tgMsg = `🎉 *School Provisioned on Pitthu!*
 🏫 *School:* ${schoolName}
 🌐 *ERP URL:* ${erpUrl}
 👤 *Admin User:* \`${adminUsername}\`

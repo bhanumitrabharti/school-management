@@ -638,9 +638,9 @@ async function runAllTests() {
     assert.strictEqual(landingHtml.includes('<meta property="og:url" content="https://www.ctrlshifts.in/">'), true);
   });
 
-  await recordTest('SEO-03', 'landing.html title has consistent brand "Paathshala by Ctrl Shift Solutions"', async () => {
+  await recordTest('SEO-03', 'landing.html title has consistent brand "Pitthu by Ctrl Shift Solutions"', async () => {
     assert.strictEqual(
-      landingHtml.includes('<title>Paathshala by Ctrl Shift Solutions — School Management Software for Indian Schools</title>'),
+      landingHtml.includes('<title>Pitthu by Ctrl Shift Solutions — School Management Software for Indian Schools</title>'),
       true
     );
   });
@@ -659,11 +659,11 @@ async function runAllTests() {
 
     const site = jsonLd['@graph'].find(e => e['@type'] === 'WebSite');
     assert.ok(site, 'WebSite schema must exist');
-    assert.strictEqual(site.name, 'Paathshala by Ctrl Shift Solutions');
+    assert.strictEqual(site.name, 'Pitthu by Ctrl Shift Solutions');
 
     const app = jsonLd['@graph'].find(e => e['@type'] === 'SoftwareApplication');
     assert.ok(app, 'SoftwareApplication schema must exist');
-    assert.strictEqual(app.name, 'Paathshala by Ctrl Shift Solutions');
+    assert.strictEqual(app.name, 'Pitthu');
     assert.ok(Array.isArray(app.offers) && app.offers.length >= 6, 'Should have monthly and yearly offers for Starter, Growth, Enterprise');
 
     // NO aggregateRating or reviews
@@ -712,7 +712,7 @@ async function runAllTests() {
     assert.ok(registerHtml.includes('<link rel="canonical" href="https://www.ctrlshifts.in/register.html">'), 'register.html canonical must be www');
   });
 
-  await recordTest('SEO-09', 'sitemap.xml has required URLs with canonical www and lastmod 2026-11-11', async () => {
+  await recordTest('SEO-09', 'sitemap.xml has required URLs with canonical www and lastmod 2026-12-02', async () => {
     const sitemap = fs.readFileSync(path.join(ROOT_DIR, 'sitemap.xml'), 'utf8');
     const requiredUrls = [
       'https://www.ctrlshifts.in/',
@@ -728,7 +728,7 @@ async function runAllTests() {
     const lastmods = sitemap.match(/<lastmod>([^<]+)<\/lastmod>/g) || [];
     assert.strictEqual(lastmods.length, 6, 'All 6 entries must have a lastmod tag');
     lastmods.forEach(lm => {
-      assert.ok(lm.includes('2026-11-11'), 'lastmod must be 2026-11-11');
+      assert.ok(lm.includes('2026-12-02'), 'lastmod must be 2026-12-02');
     });
   });
 
@@ -757,7 +757,7 @@ async function runAllTests() {
   await recordTest('SEO-12', 'case-study.html has canonical www, Open Graph, and JSON-LD', async () => {
     const caseHtml = fs.readFileSync(path.join(ROOT_DIR, 'case-study.html'), 'utf8');
     assert.ok(caseHtml.includes('<link rel="canonical" href="https://www.ctrlshifts.in/case-study.html">'), 'case-study.html canonical');
-    assert.ok(caseHtml.includes('<meta property="og:site_name" content="Paathshala by Ctrl Shift Solutions">'), 'case-study.html og:site_name');
+    assert.ok(caseHtml.includes('<meta property="og:site_name" content="Pitthu by Ctrl Shift Solutions">'), 'case-study.html og:site_name');
     assert.ok(caseHtml.includes('application/ld+json'), 'case-study.html JSON-LD');
   });
 
@@ -820,15 +820,15 @@ async function runAllTests() {
     assert.strictEqual(parentsHtml.includes('<link rel="canonical" href="https://ctrlshifts.in'), false, 'parents.html has no canonical to marketing');
   });
 
-  await recordTest('SEO-16', 'Version bump to v88 across all required files', async () => {
+  await recordTest('SEO-16', 'Version bump to v89 across all required files', async () => {
     const versionJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'version.json'), 'utf8'));
-    assert.strictEqual(versionJson.version, 'v88', 'version.json must specify v88');
+    assert.strictEqual(versionJson.version, 'v89', 'version.json must specify v89');
 
     const swJs = fs.readFileSync(path.join(ROOT_DIR, 'sw.js'), 'utf8');
-    assert.ok(swJs.includes("const BUILD_VERSION = 'v88';"), 'sw.js must specify v88');
+    assert.ok(swJs.includes("const BUILD_VERSION = 'v89';"), 'sw.js must specify v89');
 
     const appJs = fs.readFileSync(path.join(ROOT_DIR, 'js/app.js'), 'utf8');
-    assert.ok(appJs.includes("window.APP_VERSION = window.APP_VERSION || 'v88';"), 'js/app.js must specify v88');
+    assert.ok(appJs.includes("window.APP_VERSION = window.APP_VERSION || 'v89';"), 'js/app.js must specify v89');
   });
 
   // ========================================================

@@ -770,7 +770,7 @@ window.saAuth = auth;
             // WhatsApp link text
             var safeLeadId = escapeAttr(lead.id || '');
             var safePhone = String(lead.phone || '').replace(/\D/g, '');
-            const waMessage = `Namaste ${lead.ownerName || 'ji'}! Main CTRL Shift Solutions se bol raha hoon. Aapne Paathshala ERP ka demo request kiya tha ${lead.schoolName || ''} ke liye. Kya aap abhi baat kar sakte hain?`;
+            const waMessage = `Namaste ${lead.ownerName || 'ji'}! Main CTRL Shift Solutions se bol raha hoon. Aapne Pitthu ERP ka demo request kiya tha ${lead.schoolName || ''} ke liye. Kya aap abhi baat kar sakte hain?`;
             const waUrl = `https://wa.me/91${safePhone}?text=${encodeURIComponent(waMessage)}`;
 
             tr.innerHTML = `

@@ -229,7 +229,7 @@ pass('1.l: getInitials strips honorifics correctly');
 // ── 1.m: SYSTEM INFO & PASSWORD MIGRATION ────────────────────────────────────
 console.log('--- 1.m: System info and password migration access ---');
 const adminCode = fs.readFileSync('js/admin.js', 'utf8');
-assert(adminCode.includes('Paathshala ERP \' + currentVer'), 'System info displays current APP_VERSION');
+assert(adminCode.includes('Pitthu ERP \' + currentVer'), 'System info displays current APP_VERSION');
 assert(adminCode.includes('Build Date\', value: buildTimeVal'), 'System info displays buildTimeVal');
 assert(adminCode.includes('SchoolApp.isSuperAdmin()'), 'Password migration button guarded by isSuperAdmin()');
 pass('1.m: System info displays APP_VERSION and build time; button guarded by super-admin check');

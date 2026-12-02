@@ -1,5 +1,5 @@
 /**
- * Paathshala Self-Service School Onboarding Controller
+ * Pitthu Self-Service School Onboarding Controller
  * Handles 3-step registration wizard, live subdomain validation, Turnstile, OTP and provisioning.
  */
 

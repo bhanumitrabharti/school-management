@@ -2679,7 +2679,7 @@
 
     var settings = SchoolApp.store.settings || {};
     var schoolInfo = settings.schoolInfo || SchoolApp.store.schoolInfo || {};
-    var schoolName = schoolInfo.name || settings.schoolName || settings.name || 'Paathshala Academy';
+    var schoolName = schoolInfo.name || settings.schoolName || settings.name || 'Pitthu Academy';
     var schoolAddress = schoolInfo.address || settings.address || '';
     var schoolPhone = schoolInfo.phone || settings.phone || schoolInfo.contact || '';
     var schoolEmail = schoolInfo.email || settings.email || '';
@@ -2811,7 +2811,7 @@
 
     // Statement Footer with Signature
     html += '<div class="statement-footer">';
-    html += '<div>Generated via Paathshala ERP<br>Confidential & Proprietary</div>';
+    html += '<div>Generated via Pitthu ERP<br>Confidential & Proprietary</div>';
     html += '<div class="sign-block"><div class="sign-line">Authorized Signatory / Cashier</div></div>';
     html += '</div>';
 

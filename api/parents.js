@@ -2,7 +2,7 @@
 
 /**
  * POST /api/parents (CommonJS)
- * Central server gateway for the Paathshala Parent Portal (parents.ctrlshifts.in).
+ * Central server gateway for the Pitthu Parent Portal (parents.ctrlshifts.in).
  * 
  * Supported actions:
  *   1. send-otp: Sends 6-digit verification code to parent email (enumeration-proof).
@@ -306,7 +306,7 @@ module.exports = async function handler(req, res) {
         await sendOtpEmail({
           email: emailNorm,
           otp: otp,
-          schoolName: 'Paathshala Parent Portal'
+          schoolName: 'Pitthu Parent Portal'
         });
       } catch (mErr) {
         console.error('[api/parents] Failed to dispatch OTP email:', mErr);

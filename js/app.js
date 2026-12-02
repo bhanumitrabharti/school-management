@@ -55,7 +55,7 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v88';
+window.APP_VERSION = window.APP_VERSION || 'v89';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
@@ -4079,9 +4079,9 @@ window.SchoolApp = {
     var ms = this.matchedSchool || (this.store.schools || []).find(function(sch) { return sch.school_id === currentSchoolId; });
     var schoolName = settings.schoolName || info.name || (ms && ms.school_name) || '';
 
-    // Update title — "Paathshala ERP | <School Name>", or just "Paathshala ERP"
+    // Update title — "Pitthu | <School Name>", or just "Pitthu School ERP"
     // before the school name has loaded.
-    document.title = schoolName ? ("Paathshala ERP | " + schoolName) : "Paathshala ERP";
+    document.title = schoolName ? ("Pitthu | " + schoolName) : "Pitthu School ERP";
 
     // Update text names
     document.querySelectorAll('.login-title').forEach(function(el) {
