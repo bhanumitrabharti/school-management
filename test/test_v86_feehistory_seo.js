@@ -659,6 +659,8 @@ async function runAllTests() {
     assert.ok(org, 'Organization schema must exist');
     assert.strictEqual(org.name, 'Ctrl Shift Solutions');
     assert.strictEqual(org.url, 'https://www.ctrlshifts.in/');
+    assert.ok(org.logo && org.logo.url === 'https://www.ctrlshifts.in/assets/landing-v2/logo.png', 'Organization JSON-LD logo must point to assets/landing-v2/logo.png');
+    assert.strictEqual(landingHtml.includes('<meta property="og:image" content="https://www.ctrlshifts.in/assets/landing-v2/dash.jpg">'), true, 'landing.html og:image must point to dash.jpg');
 
     const site = jsonLd['@graph'].find(e => e['@type'] === 'WebSite');
     assert.ok(site, 'WebSite schema must exist');
@@ -761,6 +763,7 @@ async function runAllTests() {
     const caseHtml = fs.readFileSync(path.join(ROOT_DIR, 'case-study.html'), 'utf8');
     assert.ok(caseHtml.includes('<link rel="canonical" href="https://www.ctrlshifts.in/case-study.html">'), 'case-study.html canonical');
     assert.ok(caseHtml.includes('<meta property="og:site_name" content="Pitthu by Ctrl Shift Solutions">'), 'case-study.html og:site_name');
+    assert.ok(caseHtml.includes('<meta property="og:image" content="https://www.ctrlshifts.in/assets/landing-v2/dash.jpg">'), 'case-study.html og:image');
     assert.ok(caseHtml.includes('application/ld+json'), 'case-study.html JSON-LD');
   });
 
@@ -823,15 +826,15 @@ async function runAllTests() {
     assert.strictEqual(parentsHtml.includes('<link rel="canonical" href="https://ctrlshifts.in'), false, 'parents.html has no canonical to marketing');
   });
 
-  await recordTest('SEO-16', 'Version bump to v92 across all required files', async () => {
+  await recordTest('SEO-16', 'Version bump to v93 across all required files', async () => {
     const versionJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'version.json'), 'utf8'));
-    assert.strictEqual(versionJson.version, 'v92', 'version.json must specify v92');
+    assert.strictEqual(versionJson.version, 'v93', 'version.json must specify v93');
 
     const swJs = fs.readFileSync(path.join(ROOT_DIR, 'sw.js'), 'utf8');
-    assert.ok(swJs.includes("const BUILD_VERSION = 'v92';"), 'sw.js must specify v92');
+    assert.ok(swJs.includes("const BUILD_VERSION = 'v93';"), 'sw.js must specify v93');
 
     const appJs = fs.readFileSync(path.join(ROOT_DIR, 'js/app.js'), 'utf8');
-    assert.ok(appJs.includes("window.APP_VERSION = window.APP_VERSION || 'v92';"), 'js/app.js must specify v92');
+    assert.ok(appJs.includes("window.APP_VERSION = window.APP_VERSION || 'v93';"), 'js/app.js must specify v93');
   });
 
   // ========================================================

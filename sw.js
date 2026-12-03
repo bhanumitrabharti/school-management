@@ -4,7 +4,7 @@
  * ===================================================
  */
 
-const BUILD_VERSION = 'v92';
+const BUILD_VERSION = 'v93';
 const CACHE_NAME = `erp-cache-${BUILD_VERSION}`;
 
 // Assets to pre-cache on service worker install
@@ -41,19 +41,12 @@ const ASSETS_TO_CACHE = [
   '/images/logo.png',
   '/images/dashboard-mockup.png',
   '/favicon.ico',
-  '/assets/brand/pitthu-logo-full.png',
-  '/assets/brand/pitthu-logo-full@2x.png',
-  '/assets/brand/pitthu-logo-horizontal.png',
-  '/assets/brand/pitthu-logo-horizontal@2x.png',
-  '/assets/brand/pitthu-mark.png',
-  '/assets/brand/pitthu-mark@2x.png',
-  '/assets/brand/favicon-16.png',
-  '/assets/brand/favicon-32.png',
-  '/assets/brand/favicon-48.png',
-  '/assets/brand/apple-touch-icon.png',
-  '/assets/brand/icon-192.png',
-  '/assets/brand/icon-512.png',
-  '/assets/brand/og-pitthu.png',
+  '/images/favicon/favicon-16.png',
+  '/images/favicon/favicon-32.png',
+  '/images/favicon/favicon-48.png',
+  '/images/favicon/apple-touch-icon.png',
+  '/images/favicon/icon-192.png',
+  '/images/favicon/icon-512.png',
   '/manifest.json'
 ];
 

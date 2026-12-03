@@ -6,9 +6,7 @@
   <title>Pitthu — Parent Portal</title>
   <meta name="robots" content="noindex">
   <meta name="description" content="Centralized access for parents to view student profiles, attendance, timetable, notices, and exam results.">
-  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/favicon-32.png">
-  <link rel="icon" type="image/png" sizes="16x16" href="assets/brand/favicon-16.png">
-  <link rel="apple-touch-icon" sizes="180x180" href="assets/brand/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
 
   <!-- Google Fonts & Material Icons -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -112,13 +110,15 @@
     }
 
     .brand-icon {
+      background: var(--primary);
+      color: white;
       width: 36px;
       height: 36px;
       border-radius: var(--radius-sm);
       display: flex;
       align-items: center;
       justify-content: center;
-      flex-shrink: 0;
+      font-size: 20px;
     }
 
     .brand-text h1 {
@@ -810,7 +810,7 @@
     <div class="header-content">
       <a href="#" class="brand" id="brand-link">
         <div class="brand-icon">
-          <img src="assets/brand/pitthu-mark.png" srcset="assets/brand/pitthu-mark.png 1x, assets/brand/pitthu-mark@2x.png 2x" alt="Pitthu" width="34" height="34" style="width:34px;height:34px;object-fit:contain;">
+          <span class="material-icons-round">school</span>
         </div>
         <div class="brand-text">
           <h1 id="header-portal-title">Pitthu</h1>
@@ -1075,6 +1075,6 @@
   </footer>
 
   <!-- Firebase Auth SDK (Modular) -->
-  <script type="module" src="js/parents.js?v=v92"></script>
+  <script type="module" src="js/parents.js?v=v93"></script>
 </body>
 </html>
