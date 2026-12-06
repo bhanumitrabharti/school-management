@@ -47,6 +47,14 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Request body is empty' });
   }
 
+  const rawRef = typeof body.refCode === 'string' ? body.refCode : '';
+  const cleanRefCode = rawRef
+    .replace(/<[^>]*>/g, '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 24);
+
   const message = `🔔 *NEW LEAD — Pitthu*
 
 🏫 School: ${body.schoolName || 'N/A'}
@@ -57,7 +65,7 @@ export default async function handler(req, res) {
 👥 Students: ${body.studentCount || 'N/A'}
 🕐 Best Time: ${body.bestTimeToCall || 'N/A'}
 📱 Current: ${body.currentMethod || 'N/A'}
-💬 Message: ${body.message || 'None'}${body.refCode ? `\n🤝 Partner Ref: ${String(body.refCode).trim().toUpperCase()}` : ''}
+💬 Message: ${body.message || 'None'}${cleanRefCode ? `\n🤝 Partner Ref: ${cleanRefCode}` : ''}
 
 ⚡ Respond within 2 hours!`;
 

@@ -147,6 +147,31 @@
     .sa-empty-state .material-icons-round { font-size: 48px; margin-bottom: 12px; }
     .sa-empty-state h3 { font-size: 16px; margin-bottom: 8px; color: rgba(255,255,255,0.6); }
 
+    .sa-tab-subtitle { color: rgba(255, 255, 255, 0.55); font-size: 13px; margin-bottom: 20px; margin-top: -16px; }
+    .sa-light-theme .sa-tab-subtitle { color: #475569; }
+    .sa-section-muted { color: rgba(255, 255, 255, 0.58); }
+    .sa-light-theme .sa-section-muted { color: #475569; }
+    .sa-reg-kv-label { font-size: 11px; color: rgba(255, 255, 255, 0.55); display: block; margin-bottom: 2px; }
+    .sa-light-theme .sa-reg-kv-label { color: #64748b; }
+    .sa-reg-kv-val { font-weight: 600; font-size: 14px; color: #f8fafc; }
+    .sa-light-theme .sa-reg-kv-val { color: #0f172a; }
+    .sa-ref-create-box { background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px; padding: 16px; margin-bottom: 20px; }
+    .sa-light-theme .sa-ref-create-box { background: #f8fafc; border-color: rgba(15, 23, 42, 0.1); }
+    .sa-ref-input { width: 100%; background: #1e293b; color: #f8fafc; border: 1px solid rgba(255, 255, 255, 0.15); padding: 8px 10px; border-radius: 8px; font-size: 13px; font-family: inherit; }
+    .sa-light-theme .sa-ref-input { background: #ffffff; color: #0f172a; border-color: rgba(15, 23, 42, 0.18); }
+    .sa-light-theme .sa-partner-badge { color: #7e22ce; background: rgba(168, 85, 247, 0.12); border-color: rgba(168, 85, 247, 0.35); }
+    .sa-light-theme .sa-partner-badge.unverified { color: #b45309; background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.35); }
+    .sa-light-theme .sa-voided-badge,
+    .sa-light-theme .sa-recovery-badge { color: #b91c1c; background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.32); }
+    .sa-light-theme .sa-stage-pill { border-color: rgba(15, 23, 42, 0.14); background: #0f172a !important; }
+    .sa-light-theme .sa-filter-select { background: #ffffff !important; color: #0f172a !important; border-color: rgba(15, 23, 42, 0.18) !important; }
+    .sa-light-theme .sa-lead-status-select { background: #ffffff !important; color: #0f172a !important; border-color: rgba(15, 23, 42, 0.2) !important; }
+    .sa-light-theme .sa-lead-status-select option { background: #ffffff; color: #0f172a; }
+    .sa-light-theme .sa-btn-toggle-partner,
+    .sa-light-theme .sa-action-btn[data-action="toggle-test"] { background: #f1f5f9 !important; color: #334155 !important; border-color: rgba(15, 23, 42, 0.18) !important; }
+    .sa-light-theme .sa-drawer-body input,
+    .sa-light-theme .sa-mark-paid-form input { background: #ffffff !important; color: #0f172a !important; border-color: rgba(15, 23, 42, 0.18) !important; }
+
     /* Action Buttons */
     .sa-actions { display: flex; gap: 6px; flex-wrap: wrap; }
     .sa-action-btn { padding: 6px 12px; border-radius: 8px; font-size: 11px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font-family: 'Inter', sans-serif; border: none; transition: all 0.15s ease; }
@@ -1485,7 +1510,7 @@
                 <span class="material-icons-round" style="color:#34d399; font-size:19px;">payments</span>
                 Revenue &amp; Subscriptions
               </div>
-              <span id="sa-renewals-30-badge" style="font-size:12px; color:rgba(255,255,255,0.6);"></span>
+              <span id="sa-renewals-30-badge" class="sa-section-muted" style="font-size:12px;"></span>
             </div>
             <div class="sa-revenue-grid" id="sa-revenue-grid"></div>
             <div id="sa-renewals-30-list" style="font-size:12px;"></div>
@@ -1497,7 +1522,7 @@
                 <span class="material-icons-round" style="color:#60a5fa; font-size:19px;">filter_alt</span>
                 Activation Funnel (Unique Non-Test Tenants)
               </div>
-              <span id="sa-funnel-filter-note" style="font-size:12px; color:rgba(255,255,255,0.55);">Click stage to filter</span>
+              <span id="sa-funnel-filter-note" class="sa-section-muted" style="font-size:12px;">Click stage to filter</span>
             </div>
             <div class="sa-funnel-bar" id="sa-funnel-bar"></div>
           </div>
@@ -1510,7 +1535,7 @@
                 <span class="material-icons-round" style="color:#f87171; font-size:19px;">event_available</span>
                 Today's Follow-ups (Leads Due &amp; Overdue)
               </div>
-              <span id="sa-followups-count" style="font-size:12px; color:rgba(255,255,255,0.55);">0 leads due</span>
+              <span id="sa-followups-count" class="sa-section-muted" style="font-size:12px;">0 leads due</span>
             </div>
             <div id="sa-followups-list" class="sa-call-today-list"></div>
           </div>
@@ -1521,7 +1546,7 @@
                 <span class="material-icons-round" style="color:#fb923c; font-size:19px;">phone_in_talk</span>
                 Call Today (Overdue, Slowing, Stopped &amp; Never Activated)
               </div>
-              <span id="sa-call-today-count" style="font-size:12px; color:rgba(255,255,255,0.55);">Loading pulse...</span>
+              <span id="sa-call-today-count" class="sa-section-muted" style="font-size:12px;">Loading pulse...</span>
             </div>
             <div id="sa-call-today-list" class="sa-call-today-list"></div>
           </div>
@@ -1569,7 +1594,7 @@
             <span class="material-icons-round">how_to_reg</span>
             School Registrations & Onboarding
           </div>
-          <p style="color:rgba(255,255,255,0.5); font-size:13px; margin-bottom:20px; margin-top:-16px;" class="sa-tab-subtitle">
+          <p class="sa-tab-subtitle">
             Track self-service school signups, employee referral attribution, and instant cloud ERP provisioning.
           </p>
 
@@ -1658,7 +1683,7 @@
             <span class="material-icons-round">contact_mail</span>
             Leads & Demos
           </div>
-          <p style="color:rgba(255,255,255,0.5); font-size:13px; margin-bottom:20px; margin-top:-16px;" class="sa-tab-subtitle">
+          <p class="sa-tab-subtitle">
             Track, contact, and manage new leads requesting virtual demo sandbox environments.
           </p>
 
@@ -1767,7 +1792,7 @@
               Add Partner
             </button>
           </div>
-          <p style="color:rgba(255,255,255,0.5); font-size:13px; margin-bottom:20px; margin-top:-12px;" class="sa-tab-subtitle">
+          <p class="sa-tab-subtitle" style="margin-top:-12px;">
             Manage local bookstore &amp; referral partners with QR onboarding links, school attribution, and commission payouts.
           </p>
 
@@ -1830,7 +1855,7 @@
             <span class="material-icons-round">restore_from_trash</span>
             Recovery Center
           </div>
-          <p style="color:rgba(255,255,255,0.5); font-size:13px; margin-bottom:20px; margin-top:-16px;" class="sa-tab-subtitle">
+          <p class="sa-tab-subtitle">
             Data Backup & Recovery Center. Instantly restore soft-deleted items across all registered schools.
           </p>
           <div class="sa-table-card">
@@ -1857,7 +1882,7 @@
             <span class="material-icons-round">support_agent</span>
             Support Tickets
           </div>
-          <p style="color:rgba(255,255,255,0.5); font-size:13px; margin-bottom:20px; margin-top:-16px;" class="sa-tab-subtitle">
+          <p class="sa-tab-subtitle">
             After-sales support ticketing workspace. Respond to and resolve school tenant support tickets.
           </p>
           <div class="sa-table-card">
@@ -1885,7 +1910,7 @@
             <span class="material-icons-round">archive</span>
             Archived Schools
           </div>
-          <p style="color:rgba(255,255,255,0.5); font-size:13px; margin-bottom:20px; margin-top:-16px;" class="sa-tab-subtitle">
+          <p class="sa-tab-subtitle">
             View and restore archived school tenants. Archived records preserve all tenant settings and data intact.
           </p>
 
@@ -1988,7 +2013,7 @@
             <span class="material-icons-round">receipt_long</span>
             Billing &amp; Agreement Generator
           </div>
-          <p style="color:rgba(255,255,255,0.5); font-size:13px; margin-bottom:20px; margin-top:-16px;" class="sa-tab-subtitle">
+          <p class="sa-tab-subtitle">
             Generate SaaS contract agreements, billing invoices, and manage subscription pricing for school tenants.
           </p>
 
@@ -2597,7 +2622,7 @@
   <script type="module" src="js/super-admin.js?v=v97"></script>
 
   <!-- Modal: Registration Detail -->
-  <div class="sa-modal-backdrop" id="sa-modal-reg-detail">
+  <div class="sa-modal-overlay" id="sa-modal-reg-detail">
     <div class="sa-modal" style="max-width: 680px; width: 90vw;">
       <div class="sa-modal-header">
         <h3 style="font-size:16px; font-weight:700; display:flex; align-items:center; gap:8px;">
@@ -2616,31 +2641,31 @@
   </div>
 
   <!-- Modal: Referral Codes Manager -->
-  <div class="sa-modal-backdrop" id="sa-modal-referral-codes">
+  <div class="sa-modal-overlay" id="sa-modal-referral-codes">
     <div class="sa-modal" style="max-width: 720px; width: 90vw;">
       <div class="sa-modal-header">
         <h3 style="font-size:16px; font-weight:700; display:flex; align-items:center; gap:8px;">
           <span class="material-icons-round" style="color:#a78bfa;">loyalty</span>
-          Employee & Referral Codes Manager
+          Employee &amp; Referral Codes Manager
         </h3>
         <button class="sa-modal-close" id="sa-ref-codes-close">&times;</button>
       </div>
       <div class="sa-modal-body" style="padding: 20px 24px; max-height: 72vh; overflow-y: auto;">
         <!-- Create new code -->
-        <div style="background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.08); border-radius:12px; padding:16px; margin-bottom:20px;">
-          <h4 style="font-size:14px; font-weight:700; margin-bottom:12px; color:#f8fafc;">Create New Referral Code</h4>
+        <div class="sa-ref-create-box">
+          <h4 class="sa-reg-kv-val" style="margin-bottom:12px;">Create New Referral Code</h4>
           <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:12px; margin-bottom:12px;">
             <div>
-              <label style="font-size:12px; color:rgba(255,255,255,0.6); display:block; margin-bottom:4px;">Referral Code</label>
-              <input type="text" id="sa-new-ref-code" placeholder="EMP001" style="width:100%; text-transform:uppercase; background:#1e293b; color:#fff; border:1px solid rgba(255,255,255,0.15); padding:8px 10px; border-radius:8px; font-size:13px;">
+              <label class="sa-reg-kv-label" style="font-size:12px; margin-bottom:4px;">Referral Code</label>
+              <input type="text" id="sa-new-ref-code" class="sa-ref-input" placeholder="EMP001" style="text-transform:uppercase;">
             </div>
             <div>
-              <label style="font-size:12px; color:rgba(255,255,255,0.6); display:block; margin-bottom:4px;">Employee Name</label>
-              <input type="text" id="sa-new-ref-name" placeholder="Rahul Sharma" style="width:100%; background:#1e293b; color:#fff; border:1px solid rgba(255,255,255,0.15); padding:8px 10px; border-radius:8px; font-size:13px;">
+              <label class="sa-reg-kv-label" style="font-size:12px; margin-bottom:4px;">Employee Name</label>
+              <input type="text" id="sa-new-ref-name" class="sa-ref-input" placeholder="Rahul Sharma">
             </div>
             <div>
-              <label style="font-size:12px; color:rgba(255,255,255,0.6); display:block; margin-bottom:4px;">Employee ID / Dept</label>
-              <input type="text" id="sa-new-ref-dept" placeholder="Sales / EMP01" style="width:100%; background:#1e293b; color:#fff; border:1px solid rgba(255,255,255,0.15); padding:8px 10px; border-radius:8px; font-size:13px;">
+              <label class="sa-reg-kv-label" style="font-size:12px; margin-bottom:4px;">Employee ID / Dept</label>
+              <input type="text" id="sa-new-ref-dept" class="sa-ref-input" placeholder="Sales / EMP01">
             </div>
           </div>
           <div style="display:flex; justify-content:flex-end;">
@@ -2648,8 +2673,8 @@
           </div>
         </div>
 
-        <h4 style="font-size:14px; font-weight:700; margin-bottom:10px; color:#f8fafc;">Existing Codes</h4>
-        <div class="sa-table-card" style="background:transparent; border:1px solid rgba(255,255,255,0.08);">
+        <h4 class="sa-reg-kv-val" style="margin-bottom:10px;">Existing Codes</h4>
+        <div class="sa-table-card" style="background:transparent;">
           <table class="sa-table" style="font-size:13px;">
             <thead>
               <tr>
@@ -2674,7 +2699,7 @@
   </div>
 
   <!-- Modal: Employee Attribution Report -->
-  <div class="sa-modal-backdrop" id="sa-modal-employee-report">
+  <div class="sa-modal-overlay" id="sa-modal-employee-report">
     <div class="sa-modal" style="max-width: 780px; width: 90vw;">
       <div class="sa-modal-header">
         <h3 style="font-size:16px; font-weight:700; display:flex; align-items:center; gap:8px;">
@@ -2684,7 +2709,7 @@
         <button class="sa-modal-close" id="sa-emp-report-close">&times;</button>
       </div>
       <div class="sa-modal-body" style="padding: 20px 24px; max-height: 72vh; overflow-y: auto;">
-        <div class="sa-table-card" style="background:transparent; border:1px solid rgba(255,255,255,0.08);">
+        <div class="sa-table-card" style="background:transparent;">
           <table class="sa-table" style="font-size:13px;">
             <thead>
               <tr>

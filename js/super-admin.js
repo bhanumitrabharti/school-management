@@ -5563,6 +5563,15 @@ window.saAuth = auth;
                 if (activityModal && activityModal.classList.contains('active')) closeActivityModal();
                 if (profileModalOverlay && profileModalOverlay.classList.contains('active')) closeSchoolProfileModal();
                 if (leadModalOverlay && leadModalOverlay.classList.contains('active')) closeLeadModal();
+                ['sa-modal-reg-detail', 'sa-modal-referral-codes', 'sa-modal-employee-report', 'sa-partner-modal-overlay', 'sa-archive-modal-overlay', 'sa-agreement-modal-overlay'].forEach(function (mid) {
+                    var el = document.getElementById(mid);
+                    if (el && (el.classList.contains('active') || el.style.display === 'flex')) {
+                        el.classList.remove('active');
+                        el.style.display = 'none';
+                    }
+                });
+                closePartnerDrawer();
+                closeSchoolPulseDrawer();
             }
         });
 
@@ -6203,6 +6212,17 @@ window.saAuth = auth;
         tbody.innerHTML = html;
     }
 
+    function setOverlayOpen(modalEl, isOpen) {
+        if (!modalEl) return;
+        if (isOpen) {
+            modalEl.classList.add('active');
+            modalEl.style.display = 'flex';
+        } else {
+            modalEl.classList.remove('active');
+            modalEl.style.display = 'none';
+        }
+    }
+
     // Expose helpers on window for inline event handlers
     window.viewRegDetail = async function (regId) {
         var modal = document.getElementById('sa-modal-reg-detail');
@@ -6210,7 +6230,7 @@ window.saAuth = auth;
         if (!modal || !body) return;
 
         body.innerHTML = '<div style="text-align:center; padding:20px;"><span class="spinner"></span> Loading details...</div>';
-        modal.classList.add('active');
+        setOverlayOpen(modal, true);
 
         try {
             var token = await getSuperAdminIdToken();
@@ -6224,19 +6244,19 @@ window.saAuth = auth;
             var cleanSubdomain = String(r.subdomain || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
             body.innerHTML = 
                 '<div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px; margin-bottom:16px;">' +
-                    '<div><label style="font-size:11px; color:rgba(255,255,255,0.5);">School Name</label><div style="font-weight:600; font-size:14px; color:#fff;">' + escapeHTML(r.schoolName || '—') + '</div></div>' +
-                    '<div><label style="font-size:11px; color:rgba(255,255,255,0.5);">Subdomain</label><div><a href="https://' + encodeURIComponent(cleanSubdomain) + '.ctrlshifts.in" target="_blank" rel="noopener noreferrer" style="color:#60a5fa; font-family:monospace;">https://' + escapeHTML(cleanSubdomain) + '.ctrlshifts.in</a></div></div>' +
-                    '<div><label style="font-size:11px; color:rgba(255,255,255,0.5);">Location</label><div>' + escapeHTML(r.city || '') + (r.state ? ', ' + escapeHTML(r.state) : '') + '</div></div>' +
-                    '<div><label style="font-size:11px; color:rgba(255,255,255,0.5);">Status</label><div style="font-weight:700; text-transform:uppercase;">' + escapeHTML(r.status || '—') + '</div></div>' +
-                    '<div><label style="font-size:11px; color:rgba(255,255,255,0.5);">Admin Name & Username</label><div>' + escapeHTML(r.adminName || '—') + ' (<b>' + escapeHTML(r.adminUsername || '—') + '</b>)</div></div>' +
-                    '<div><label style="font-size:11px; color:rgba(255,255,255,0.5);">Contact</label><div>' + escapeHTML(r.adminEmail || '—') + ' · ' + escapeHTML(r.adminMobile || r.adminPhone || '—') + '</div></div>' +
-                    '<div><label style="font-size:11px; color:rgba(255,255,255,0.5);">Requested plan</label><div style="font-weight:600; text-transform:capitalize; color:#818cf8;">' + (r.requestedPlan ? escapeHTML(r.requestedPlan) : 'None') + '</div></div>' +
-                    '<div><label style="font-size:11px; color:rgba(255,255,255,0.5);">Referral Code</label><div>' + (r.referralCode ? escapeHTML(r.referralCode) : 'None (Direct)') + '</div></div>' +
-                    '<div><label style="font-size:11px; color:rgba(255,255,255,0.5);">Provisioned School ID</label><div>' + escapeHTML(r.schoolId || 'None') + '</div></div>' +
+                    '<div><label class="sa-reg-kv-label">School Name</label><div class="sa-reg-kv-val">' + escapeHTML(r.schoolName || '—') + '</div></div>' +
+                    '<div><label class="sa-reg-kv-label">Subdomain</label><div><a href="https://' + encodeURIComponent(cleanSubdomain) + '.ctrlshifts.in" target="_blank" rel="noopener noreferrer" class="sa-subdomain-link" style="font-size:13px;">https://' + escapeHTML(cleanSubdomain) + '.ctrlshifts.in</a></div></div>' +
+                    '<div><label class="sa-reg-kv-label">Location</label><div>' + escapeHTML(r.city || '') + (r.state ? ', ' + escapeHTML(r.state) : '') + '</div></div>' +
+                    '<div><label class="sa-reg-kv-label">Status</label><div style="font-weight:700; text-transform:uppercase;">' + escapeHTML(r.status || '—') + '</div></div>' +
+                    '<div><label class="sa-reg-kv-label">Admin Name & Username</label><div>' + escapeHTML(r.adminName || '—') + ' (<b>' + escapeHTML(r.adminUsername || '—') + '</b>)</div></div>' +
+                    '<div><label class="sa-reg-kv-label">Contact</label><div>' + escapeHTML(r.adminEmail || '—') + ' · ' + escapeHTML(r.adminMobile || r.adminPhone || '—') + '</div></div>' +
+                    '<div><label class="sa-reg-kv-label">Requested plan</label><div style="font-weight:600; text-transform:capitalize; color:#818cf8;">' + (r.requestedPlan ? escapeHTML(r.requestedPlan) : 'None') + '</div></div>' +
+                    '<div><label class="sa-reg-kv-label">Referral Code</label><div>' + (r.referralCode ? escapeHTML(r.referralCode) : 'None (Direct)') + '</div></div>' +
+                    '<div><label class="sa-reg-kv-label">Provisioned School ID</label><div>' + escapeHTML(r.schoolId || 'None') + '</div></div>' +
                 '</div>' +
                 (r.possibleDuplicate ? '<div style="background:rgba(245,158,11,0.1); border:1px solid rgba(245,158,11,0.3); border-radius:8px; padding:10px; margin-bottom:14px; font-size:13px; color:#f59e0b;">⚠️ Possible duplicate detected during registration. Matching school ID: ' + escapeHTML(r.matchingSchoolId || 'Unknown') + '</div>' : '') +
                 (r.lastError ? '<div style="background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.3); border-radius:8px; padding:10px; margin-bottom:14px; font-size:13px; color:#ef4444;">Error: ' + escapeHTML(r.lastError) + '</div>' : '') +
-                '<div><label style="font-size:11px; color:rgba(255,255,255,0.5);">Timestamps</label><div style="font-size:12px; color:rgba(255,255,255,0.6);">' +
+                '<div><label class="sa-reg-kv-label">Timestamps</label><div class="sa-section-muted" style="font-size:12px;">' +
                     'Created: ' + escapeHTML(r.createdAt || '—') + '<br>' +
                     'Verified: ' + escapeHTML(r.verifiedAt || '—') + '<br>' +
                     'Provisioned: ' + escapeHTML(r.provisionedAt || '—') +
@@ -6383,29 +6403,35 @@ window.saAuth = auth;
         var btnRef = document.getElementById('sa-btn-referral-codes');
         var modalRef = document.getElementById('sa-modal-referral-codes');
         if (btnRef && modalRef) {
+            setOverlayOpen(modalRef, false);
             btnRef.addEventListener('click', function () {
-                modalRef.classList.add('active');
+                setOverlayOpen(modalRef, true);
                 loadReferralCodes();
             });
-            document.getElementById('sa-ref-codes-close')?.addEventListener('click', function () { modalRef.classList.remove('active'); });
-            document.getElementById('sa-ref-codes-dismiss')?.addEventListener('click', function () { modalRef.classList.remove('active'); });
+            document.getElementById('sa-ref-codes-close')?.addEventListener('click', function () { setOverlayOpen(modalRef, false); });
+            document.getElementById('sa-ref-codes-dismiss')?.addEventListener('click', function () { setOverlayOpen(modalRef, false); });
+            modalRef.addEventListener('click', function (e) { if (e.target === modalRef) setOverlayOpen(modalRef, false); });
         }
 
         var btnEmp = document.getElementById('sa-btn-employee-report');
         var modalEmp = document.getElementById('sa-modal-employee-report');
         if (btnEmp && modalEmp) {
+            setOverlayOpen(modalEmp, false);
             btnEmp.addEventListener('click', function () {
-                modalEmp.classList.add('active');
+                setOverlayOpen(modalEmp, true);
                 loadEmployeeReport();
             });
-            document.getElementById('sa-emp-report-close')?.addEventListener('click', function () { modalEmp.classList.remove('active'); });
-            document.getElementById('sa-emp-report-dismiss')?.addEventListener('click', function () { modalEmp.classList.remove('active'); });
+            document.getElementById('sa-emp-report-close')?.addEventListener('click', function () { setOverlayOpen(modalEmp, false); });
+            document.getElementById('sa-emp-report-dismiss')?.addEventListener('click', function () { setOverlayOpen(modalEmp, false); });
+            modalEmp.addEventListener('click', function (e) { if (e.target === modalEmp) setOverlayOpen(modalEmp, false); });
         }
 
         var modalDetail = document.getElementById('sa-modal-reg-detail');
         if (modalDetail) {
-            document.getElementById('sa-reg-detail-close')?.addEventListener('click', function () { modalDetail.classList.remove('active'); });
-            document.getElementById('sa-reg-detail-dismiss')?.addEventListener('click', function () { modalDetail.classList.remove('active'); });
+            setOverlayOpen(modalDetail, false);
+            document.getElementById('sa-reg-detail-close')?.addEventListener('click', function () { setOverlayOpen(modalDetail, false); });
+            document.getElementById('sa-reg-detail-dismiss')?.addEventListener('click', function () { setOverlayOpen(modalDetail, false); });
+            modalDetail.addEventListener('click', function (e) { if (e.target === modalDetail) setOverlayOpen(modalDetail, false); });
         }
 
         document.getElementById('sa-btn-refresh-reg')?.addEventListener('click', function () {
