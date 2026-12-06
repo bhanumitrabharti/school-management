@@ -869,5 +869,10 @@ service cloud.firestore {
       allow read, write: if isSuperAdmin();
     }
 
+    // ── Partner Commission Ledger — Super Admin ONLY ────────────────────────
+    match /sa_commissions/{commissionId} {
+      allow read, write: if isSuperAdmin();
+    }
+
   }
 }

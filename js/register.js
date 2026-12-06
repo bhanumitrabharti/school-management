@@ -838,7 +838,7 @@
     });
   }
 
-  // Check URL plan parameter
+  // Check URL plan & referral (?ref) parameters
   try {
     const urlParams = new URLSearchParams(window.location.search);
     const planParam = (urlParams.get('plan') || '').trim().toLowerCase();
@@ -852,8 +852,36 @@
         planBadgeContainer.style.display = 'block';
       }
     }
+
+    if (referralCodeInput && !referralCodeInput.value.trim()) {
+      let refVal = '';
+      if (typeof window.getStoredReferralCode === 'function') {
+        refVal = window.getStoredReferralCode();
+      } else {
+        const directRef = (urlParams.get('ref') || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
+        if (directRef) {
+          refVal = directRef;
+          try {
+            localStorage.setItem('pitthu_ref', JSON.stringify({ code: directRef, ts: Date.now() }));
+          } catch (_) {}
+        } else {
+          try {
+            const storedRaw = localStorage.getItem('pitthu_ref');
+            if (storedRaw) {
+              const parsed = JSON.parse(storedRaw);
+              if (parsed && parsed.code && (Date.now() - Number(parsed.ts || 0)) <= 60 * 86400 * 1000) {
+                refVal = String(parsed.code).trim().toUpperCase();
+              }
+            }
+          } catch (_) {}
+        }
+      }
+      if (refVal) {
+        referralCodeInput.value = refVal;
+      }
+    }
   } catch (e) {
-    console.warn('Plan param note:', e);
+    console.warn('Plan/ref param note:', e);
   }
 
   // Initialize

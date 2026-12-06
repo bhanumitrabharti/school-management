@@ -1149,7 +1149,7 @@
       min-height: 4px;
     }
 
-    /* ---- v96 SALES PIPELINE ---- */
+    /* ---- SALES PIPELINE & PARTNERS ---- */
     .sa-revenue-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
@@ -1264,6 +1264,44 @@
     .sa-light-theme .sa-note-item {
       background: #f8fafc;
       border-color: rgba(0, 0, 0, 0.08);
+    }
+    .sa-partner-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      background: rgba(168, 85, 247, 0.16);
+      color: #d8b4fe;
+      border: 1px solid rgba(168, 85, 247, 0.35);
+      white-space: nowrap;
+    }
+    .sa-partner-badge.unverified {
+      background: rgba(245, 158, 11, 0.14);
+      color: #fcd34d;
+      border-color: rgba(245, 158, 11, 0.32);
+    }
+    .sa-voided-badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      background: rgba(239, 68, 68, 0.18);
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.35);
+    }
+    .sa-recovery-badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      background: rgba(239, 68, 68, 0.22);
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.45);
     }
 
 </style>
@@ -1382,6 +1420,10 @@
           <a class="sa-nav-item" data-tab="leads">
             <span class="material-icons-round">contact_mail</span>
             <span>Leads & Demos</span>
+          </a>
+          <a class="sa-nav-item" data-tab="partners">
+            <span class="material-icons-round">handshake</span>
+            <span>Partners</span>
           </a>
           <a class="sa-nav-item" data-tab="registrations">
             <span class="material-icons-round">how_to_reg</span>
@@ -1710,6 +1752,75 @@
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+
+        <!-- Partners Tab -->
+        <div id="tab-partners" class="sa-tab-page">
+          <div class="sa-section-title" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+            <span style="display:inline-flex; align-items:center; gap:8px;">
+              <span class="material-icons-round">handshake</span>
+              Channel Partners &amp; Commission Ledger
+            </span>
+            <button class="sa-btn sa-btn-primary sa-btn-sm" id="sa-btn-new-partner" type="button">
+              <span class="material-icons-round" style="font-size:16px;">add</span>
+              Add Partner
+            </button>
+          </div>
+          <p style="color:rgba(255,255,255,0.5); font-size:13px; margin-bottom:20px; margin-top:-12px;" class="sa-tab-subtitle">
+            Manage local bookstore &amp; referral partners with QR onboarding links, school attribution, and commission payouts.
+          </p>
+
+          <div class="sa-metrics-grid" id="sa-partners-metrics-grid" style="grid-template-columns: repeat(4, 1fr); margin-bottom: 24px;">
+            <div class="sa-metric-card">
+              <div class="sa-metric-icon"><span class="material-icons-round" style="color:#a855f7;">storefront</span></div>
+              <div class="sa-metric-value" id="sa-partners-total">0</div>
+              <div class="sa-metric-label">Active Partners</div>
+            </div>
+            <div class="sa-metric-card">
+              <div class="sa-metric-icon"><span class="material-icons-round" style="color:#60a5fa;">school</span></div>
+              <div class="sa-metric-value" id="sa-partners-referred-schools">0</div>
+              <div class="sa-metric-label">Referred Schools</div>
+            </div>
+            <div class="sa-metric-card" style="border-left: 4px solid #f59e0b;">
+              <div class="sa-metric-icon"><span class="material-icons-round" style="color:#fbbf24;">account_balance_wallet</span></div>
+              <div class="sa-metric-value" id="sa-partners-pending-total" style="color:#fbbf24;">&#8377;0</div>
+              <div class="sa-metric-label">Commission Pending</div>
+            </div>
+            <div class="sa-metric-card" style="border-left: 4px solid #22c55e;">
+              <div class="sa-metric-icon"><span class="material-icons-round" style="color:#34d399;">paid</span></div>
+              <div class="sa-metric-value" id="sa-partners-paid-total" style="color:#34d399;">&#8377;0</div>
+              <div class="sa-metric-label">Commission Paid</div>
+            </div>
+          </div>
+
+          <div class="sa-action-bar" style="margin-bottom:16px;">
+            <div class="sa-search-wrapper">
+              <span class="material-icons-round">search</span>
+              <input type="text" id="sa-partners-search" placeholder="Search partner, code, town...">
+            </div>
+          </div>
+
+          <div class="sa-table-card">
+            <table class="sa-table">
+              <thead>
+                <tr>
+                  <th>Partner</th>
+                  <th>Town</th>
+                  <th>Leads</th>
+                  <th>Schools</th>
+                  <th>Activated</th>
+                  <th>Paid Schools</th>
+                  <th>Pending &#8377;</th>
+                  <th>Paid &#8377;</th>
+                  <th>Last Activity</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="sa-partners-tbody">
+                <tr><td colspan="10" style="text-align:center;padding:28px;color:rgba(255,255,255,0.4);">Loading partners...</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
 
@@ -2092,6 +2203,84 @@
     </div>
   </div>
 
+  <!-- ==================== PARTNER CREATE/EDIT MODAL ==================== -->
+  <div id="sa-partner-modal-overlay" class="sa-modal-overlay">
+    <div class="sa-modal" style="max-width: 560px; width: 92vw;">
+      <div class="sa-modal-header">
+        <h3 id="sa-partner-modal-title">Add Channel Partner</h3>
+        <button class="sa-modal-close" id="sa-partner-modal-close" type="button">
+          <span class="material-icons-round">close</span>
+        </button>
+      </div>
+      <div class="sa-modal-body" style="padding: 20px 24px;">
+        <input type="hidden" id="sa-partner-edit-mode" value="create">
+        <div class="sa-crm-grid">
+          <div class="sa-crm-field">
+            <label for="sa-pf-business">Business / Store Name *</label>
+            <input type="text" id="sa-pf-business" placeholder="e.g. Sharma Book Depot">
+          </div>
+          <div class="sa-crm-field">
+            <label for="sa-pf-name">Contact Person Name *</label>
+            <input type="text" id="sa-pf-name" placeholder="e.g. Rajesh Sharma">
+          </div>
+          <div class="sa-crm-field">
+            <label for="sa-pf-code">Partner Code (A-Z0-9, &le;12) *</label>
+            <input type="text" id="sa-pf-code" maxlength="12" placeholder="Auto-suggested" style="text-transform:uppercase;">
+          </div>
+          <div class="sa-crm-field">
+            <label for="sa-pf-town">Town / City</label>
+            <input type="text" id="sa-pf-town" placeholder="e.g. Bokaro">
+          </div>
+          <div class="sa-crm-field">
+            <label for="sa-pf-phone">Phone</label>
+            <input type="text" id="sa-pf-phone" placeholder="10-digit mobile">
+          </div>
+          <div class="sa-crm-field">
+            <label for="sa-pf-rate">Commission Rate (%)</label>
+            <input type="number" id="sa-pf-rate" min="0" max="100" value="40">
+          </div>
+          <div class="sa-crm-field">
+            <label for="sa-pf-months">Commission Months (blank = lifetime)</label>
+            <input type="number" id="sa-pf-months" min="1" max="120" placeholder="As long as school pays">
+          </div>
+          <div class="sa-crm-field">
+            <label for="sa-pf-notes">Notes (non-bank notes only)</label>
+            <input type="text" id="sa-pf-notes" placeholder="e.g. Near City Center book market">
+          </div>
+        </div>
+        <div style="margin-top:10px;font-size:11.5px;color:rgba(148,163,184,0.8);">
+          Note: Never enter bank account numbers, IFSC, card numbers, or UPI IDs here. Payout references are recorded free-text when paying commissions.
+        </div>
+      </div>
+      <div class="sa-modal-footer" style="display:flex;justify-content:flex-end;gap:10px;padding:14px 24px;">
+        <button class="sa-btn sa-btn-secondary" id="sa-partner-modal-cancel" type="button">Cancel</button>
+        <button class="sa-btn sa-btn-primary" id="sa-partner-modal-save" type="button">Save Partner</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Slide-Over Partner Details & Commission Ledger Drawer -->
+  <div id="sa-partner-drawer-overlay" class="sa-drawer-overlay">
+    <div class="sa-pulse-drawer" id="sa-partner-drawer" style="max-width: 700px; width: 92vw;">
+      <div class="sa-drawer-header">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3 id="sa-pdrawer-title" style="margin:0;font-size:18px;font-weight:700;">Partner</h3>
+            <span id="sa-pdrawer-status-pill" class="sa-badge sa-badge-active">Active</span>
+          </div>
+          <div id="sa-pdrawer-subtitle" style="font-size:12px;color:rgba(148,163,184,0.9);margin-top:4px;"></div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button class="sa-btn sa-btn-secondary sa-btn-xs" id="sa-pdrawer-edit-btn" type="button">Edit Partner</button>
+          <button class="sa-modal-close" id="sa-pdrawer-close" type="button"><span class="material-icons-round">close</span></button>
+        </div>
+      </div>
+      <div class="sa-drawer-body" id="sa-pdrawer-body">
+        <div style="text-align:center;padding:36px;color:rgba(148,163,184,0.8);">Select a partner to inspect links, QR &amp; commissions.</div>
+      </div>
+    </div>
+  </div>
+
   <!-- ==================== MODAL ==================== -->
   <div id="sa-modal-overlay" class="sa-modal-overlay">
     <div class="sa-modal" style="max-width: 800px;">
@@ -2400,11 +2589,12 @@
 
   <!-- ==================== SCRIPTS ==================== -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/bcryptjs/2.4.3/bcrypt.min.js"></script>
-  <script src="js/auth-utils.js?v=v96"></script>
-  <script src="js/sa-sales-utils.js?v=v96"></script>
+  <script src="js/auth-utils.js?v=v97"></script>
+  <script src="js/vendor-qrcode.min.js?v=v97"></script>
+  <script src="js/sa-sales-utils.js?v=v97"></script>
   <script type="module" src="https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js"></script>
   <script type="module" src="https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js"></script>
-  <script type="module" src="js/super-admin.js?v=v96"></script>
+  <script type="module" src="js/super-admin.js?v=v97"></script>
 
   <!-- Modal: Registration Detail -->
   <div class="sa-modal-backdrop" id="sa-modal-reg-detail">

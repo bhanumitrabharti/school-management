@@ -387,7 +387,7 @@ module.exports = async function handler(req, res) {
     adminMobile: adminPhone,
     adminUsername: adminUsername,
     adminPasswordHash: hashPassword(adminPassword),
-    referralCode: referralCode || null,
+    referralCode: referralAttribution ? referralAttribution.code : null,
     referralAttribution: referralAttribution,
     requestedPlan: requestedPlan,
     otpHash: otpHash,

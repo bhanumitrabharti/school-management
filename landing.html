@@ -1438,6 +1438,7 @@ body.menu-open{overflow:hidden}
         submitBtn.textContent = 'Submitting...';
       }
 
+      const storedRefCode = (typeof window.getStoredReferralCode === 'function') ? window.getStoredReferralCode() : '';
       const leadData = {
         schoolName,
         ownerName,
@@ -1447,9 +1448,11 @@ body.menu-open{overflow:hidden}
         board: 'Not specified',
         currentMethod: 'Not specified',
         bestTimeToCall: 'Not specified',
-        message: 'Submitted from landing v2 page',
+        message: 'Submitted from landing page',
         status: 'new',
-        source: 'landing_page_v2',
+        source: storedRefCode ? 'partner' : 'landing_page_v2',
+        ref_code: storedRefCode || null,
+        ref_verified: false,
         submittedAt: firebase.firestore.FieldValue.serverTimestamp(),
         createdAt: new Date().toISOString()
       };
@@ -1471,7 +1474,8 @@ body.menu-open{overflow:hidden}
               board: 'Not specified',
               currentMethod: 'Not specified',
               bestTimeToCall: 'Not specified',
-              message: 'Submitted from landing v2 page'
+              refCode: storedRefCode || '',
+              message: 'Submitted from landing page'
             })
           });
         } catch (teleErr) {
@@ -1597,5 +1601,6 @@ body.menu-open{overflow:hidden}
 })();
 
 </script>
+<script src="js/ref-capture.js?v=v97"></script>
 </body>
 </html>

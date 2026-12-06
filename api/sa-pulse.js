@@ -483,9 +483,19 @@ async function computeTenantMetrics(db, adm, tenantId, platformHealthData, nowMs
 
   const ph = platformHealthData || {};
   const storageKB = typeof ph.rootSizeKB === 'number' ? ph.rootSizeKB : null;
+  const stSettings = (tenantData && tenantData.settings) || {};
+  const tenantSettingsPhone = String(
+    stSettings.phone ||
+    stSettings.schoolPhone ||
+    stSettings.mobile ||
+    stSettings.contactPhone ||
+    (stSettings.schoolInfo && stSettings.schoolInfo.phone) ||
+    ''
+  ).trim();
 
   return {
     tenantId,
+    tenantSettingsPhone,
     rawSignals,
     logins7d,
     logins30d,
@@ -508,9 +518,20 @@ async function computeTenantMetrics(db, adm, tenantId, platformHealthData, nowMs
   };
 }
 
-function projectSchoolPulse(schoolDoc, tenantMetrics, canonicalDocId, includeDetails, nowMs, subData) {
+function projectSchoolPulse(schoolDoc, tenantMetrics, canonicalDocId, includeDetails, nowMs, subData, regInfo) {
   const healthObj = computeHealthStatus(tenantMetrics.rawSignals, schoolDoc, nowMs);
   const whatStopped = computeWhatStopped(tenantMetrics.rawSignals, nowMs);
+  const schoolPhone = String(schoolDoc.phone || schoolDoc.admin_phone || schoolDoc.adminMobile || '').trim();
+  const regPhone = String((regInfo && (regInfo.adminPhone || regInfo.adminMobile)) || '').trim();
+  const settingsPhone = String((tenantMetrics && tenantMetrics.tenantSettingsPhone) || '').trim();
+  const resolvedPhone = schoolPhone || regPhone || settingsPhone || '';
+  const phoneSource = schoolPhone ? 'school' : (regPhone ? 'from registration' : (settingsPhone ? 'from tenant settings' : null));
+  const regRefCode = schoolDoc.referral_code || (schoolDoc.referral_attribution && schoolDoc.referral_attribution.code) || null;
+  const subRefCode = (subData && subData.referral_code) ? String(subData.referral_code).trim().toUpperCase() : null;
+  const resolvedRefCode = subRefCode || regRefCode || null;
+  const attributionSource = subRefCode
+    ? (subData.attribution_source || (regRefCode && String(regRefCode).toUpperCase() === subRefCode ? 'registration' : 'manual'))
+    : (regRefCode ? 'registration' : null);
 
   const item = {
     doc_id: schoolDoc.doc_id || schoolDoc.id,
@@ -523,11 +544,13 @@ function projectSchoolPulse(schoolDoc, tenantMetrics, canonicalDocId, includeDet
     status: schoolDoc.status || 'Active',
     is_test: schoolDoc.is_test === true,
     archived: schoolDoc.archived === true,
-    phone: schoolDoc.phone || schoolDoc.admin_phone || '',
+    phone: resolvedPhone,
+    phone_source: phoneSource,
     email: schoolDoc.email || schoolDoc.admin_email || '',
-    admin_name: schoolDoc.admin_name || schoolDoc.principal_name || schoolDoc.contact_name || '',
+    admin_name: schoolDoc.admin_name || schoolDoc.principal_name || schoolDoc.contact_name || (regInfo && regInfo.adminName) || '',
     created_at: schoolDoc.created_at || null,
-    referral_code: schoolDoc.referral_code || (schoolDoc.referral_attribution && schoolDoc.referral_attribution.code) || null,
+    referral_code: resolvedRefCode,
+    attribution_source: attributionSource,
     health: healthObj.status,
     healthLabel: healthObj.label,
     healthRank: healthObj.sortRank,
@@ -614,8 +637,23 @@ module.exports = async function handler(req, res) {
       const subSnap = await db.collection('sa_subscriptions').doc(resolvedTenantId).get().catch(() => null);
       const phData = phSnap && phSnap.exists ? phSnap.data() : null;
       const subData = subSnap && subSnap.exists ? subSnap.data() : null;
+      let regInfo = null;
+      try {
+        let rSnap = await db.collection('registrations').where('schoolId', '==', resolvedTenantId).limit(3).get();
+        if (rSnap.empty && raw.subdomain) {
+          rSnap = await db.collection('registrations').where('subdomain', '==', raw.subdomain).limit(3).get();
+        }
+        if (!rSnap.empty) {
+          rSnap.forEach(docS => {
+            const rd = docS.data() || {};
+            if (!regInfo || (rd.status === 'provisioned' && regInfo.status !== 'provisioned')) {
+              regInfo = rd;
+            }
+          });
+        }
+      } catch (_) {}
       const tMetrics = await computeTenantMetrics(db, adm, resolvedTenantId, phData, nowMs);
-      const schoolPulse = projectSchoolPulse(sData, tMetrics, sSnap.id, true, nowMs, subData);
+      const schoolPulse = projectSchoolPulse(sData, tMetrics, sSnap.id, true, nowMs, subData, regInfo);
 
       const payload = {
         success: true,
@@ -627,11 +665,12 @@ module.exports = async function handler(req, res) {
       return res.status(200).json(payload);
     }
 
-    // Load all schools, platform_health & sa_subscriptions docs
-    const [schoolsSnap, phCollSnap, subsCollSnap] = await Promise.all([
+    // Load all schools, platform_health, sa_subscriptions & registrations (for read-only phone fallback)
+    const [schoolsSnap, phCollSnap, subsCollSnap, regsCollSnap] = await Promise.all([
       db.collection('schools').get(),
       db.collection('platform_health').get().catch(() => null),
-      db.collection('sa_subscriptions').get().catch(() => null)
+      db.collection('sa_subscriptions').get().catch(() => null),
+      db.collection('registrations').get().catch(() => null)
     ]);
 
     const phMap = new Map();
@@ -641,6 +680,23 @@ module.exports = async function handler(req, res) {
     const subMap = new Map();
     if (subsCollSnap && !subsCollSnap.empty) {
       subsCollSnap.forEach(docSnap => subMap.set(docSnap.id, docSnap.data() || {}));
+    }
+    const regBySchoolOrSub = new Map();
+    if (regsCollSnap && !regsCollSnap.empty) {
+      regsCollSnap.forEach(docSnap => {
+        const rd = docSnap.data() || {};
+        const phoneCand = String(rd.adminPhone || rd.adminMobile || '').trim();
+        if (!phoneCand && !rd.adminName) return;
+        const keys = [];
+        if (rd.schoolId) keys.push('id:' + rd.schoolId);
+        if (rd.subdomain) keys.push('sub:' + String(rd.subdomain).toLowerCase());
+        keys.forEach(k => {
+          const prev = regBySchoolOrSub.get(k);
+          if (!prev || (rd.status === 'provisioned' && prev.status !== 'provisioned')) {
+            regBySchoolOrSub.set(k, rd);
+          }
+        });
+      });
     }
 
     const schoolDocs = [];
@@ -671,7 +727,8 @@ module.exports = async function handler(req, res) {
     const results = schoolDocs.map(sd => {
       const tm = tenantMetricsMap.get(sd.school_id);
       const canonicalDocId = canonicalDocByTenant.get(sd.school_id) || sd.doc_id;
-      return projectSchoolPulse(sd, tm, canonicalDocId, false, nowMs, subMap.get(sd.school_id) || null);
+      const regInfo = regBySchoolOrSub.get('id:' + sd.school_id) || (sd.subdomain ? regBySchoolOrSub.get('sub:' + String(sd.subdomain).toLowerCase()) : null) || null;
+      return projectSchoolPulse(sd, tm, canonicalDocId, false, nowMs, subMap.get(sd.school_id) || null, regInfo);
     });
 
     // Persist platform_health/{tenantId}.pulse once per canonical non-archived tenant

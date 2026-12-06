@@ -72,17 +72,20 @@ module.exports = async function handler(req, res) {
     }
 
     if (action === 'create') {
-      const code = (req.body.code || '').trim().toUpperCase();
-      const employeeName = (req.body.employeeName || '').trim();
-      const employeeId = (req.body.employeeId || '').trim();
-      const department = (req.body.department || '').trim();
+      const forbiddenKeys = ['bankAccount', 'bank_account', 'accountNumber', 'account_number', 'ifsc', 'ifscCode', 'ifsc_code', 'cardNumber', 'card_number', 'cvv', 'upiId', 'upi_id'];
+      for (const fk of forbiddenKeys) {
+        if (req.body && req.body[fk] !== undefined && String(req.body[fk]).trim() !== '') {
+          return res.status(400).json({ error: 'Bank/IFSC/card/UPI details must not be stored.' });
+        }
+      }
+
+      const rawType = String(req.body.type || 'employee').trim().toLowerCase();
+      const recType = rawType === 'partner' ? 'partner' : 'employee';
+      const code = (req.body.code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
       const notes = (req.body.notes || '').trim();
 
-      if (!code || code.length < 3) {
-        return res.status(400).json({ error: 'Referral code must be at least 3 characters.' });
-      }
-      if (!employeeName) {
-        return res.status(400).json({ error: 'Employee name is required.' });
+      if (!code || code.length < 3 || code.length > 12) {
+        return res.status(400).json({ error: 'Referral code must be 3 to 12 alphanumeric characters (A-Z, 0-9).' });
       }
 
       const existingDoc = await db.collection('referral_codes').doc(code).get();
@@ -91,20 +94,100 @@ module.exports = async function handler(req, res) {
       }
 
       const nowIso = new Date().toISOString();
-      const record = {
-        code: code,
-        employeeName: employeeName,
-        employeeId: employeeId,
-        department: department,
-        notes: notes,
-        active: true,
-        usesCount: 0,
-        createdAt: nowIso,
-        updatedAt: nowIso
-      };
+      let record;
+
+      if (recType === 'partner') {
+        const partnerName = String(req.body.partner_name || req.body.partnerName || '').trim();
+        const businessName = String(req.body.business_name || req.body.businessName || '').trim();
+        const town = String(req.body.town || '').trim();
+        const phone = String(req.body.phone || '').trim();
+        const rateRaw = req.body.commission_rate !== undefined && req.body.commission_rate !== '' ? Number(req.body.commission_rate) : 40;
+        const commissionRate = (!isNaN(rateRaw) && rateRaw >= 0 && rateRaw <= 100) ? rateRaw : 40;
+        const rawMonths = req.body.commission_months;
+        const parsedMonths = (rawMonths === null || rawMonths === undefined || rawMonths === '') ? null : parseInt(rawMonths, 10);
+        const commissionMonths = (parsedMonths && !isNaN(parsedMonths) && parsedMonths > 0) ? parsedMonths : null;
+
+        if (!partnerName && !businessName) {
+          return res.status(400).json({ error: 'Partner name or business name is required.' });
+        }
+
+        record = {
+          code: code,
+          type: 'partner',
+          partner_name: partnerName,
+          business_name: businessName,
+          employeeName: businessName || partnerName,
+          town: town,
+          phone: phone,
+          commission_rate: commissionRate,
+          commission_months: commissionMonths,
+          notes: notes,
+          active: true,
+          usesCount: 0,
+          created_at: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+      } else {
+        const employeeName = (req.body.employeeName || '').trim();
+        const employeeId = (req.body.employeeId || '').trim();
+        const department = (req.body.department || '').trim();
+
+        if (!employeeName) {
+          return res.status(400).json({ error: 'Employee name is required.' });
+        }
+
+        record = {
+          code: code,
+          type: 'employee',
+          employeeName: employeeName,
+          employeeId: employeeId,
+          department: department,
+          notes: notes,
+          active: true,
+          usesCount: 0,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+      }
 
       await db.collection('referral_codes').doc(code).set(record);
       return res.status(200).json({ success: true, code: record });
+    }
+
+    if (action === 'update_partner' || action === 'update') {
+      const forbiddenKeys = ['bankAccount', 'bank_account', 'accountNumber', 'account_number', 'ifsc', 'ifscCode', 'ifsc_code', 'cardNumber', 'card_number', 'cvv', 'upiId', 'upi_id'];
+      for (const fk of forbiddenKeys) {
+        if (req.body && req.body[fk] !== undefined && String(req.body[fk]).trim() !== '') {
+          return res.status(400).json({ error: 'Bank/IFSC/card/UPI details must not be stored.' });
+        }
+      }
+      const code = (req.body.code || '').trim().toUpperCase();
+      if (!code) return res.status(400).json({ error: 'Partner code is required.' });
+      const refDoc = db.collection('referral_codes').doc(code);
+      const snap = await refDoc.get();
+      if (!snap.exists) return res.status(404).json({ error: `Code "${code}" not found.` });
+
+      const rateRaw = req.body.commission_rate !== undefined && req.body.commission_rate !== '' ? Number(req.body.commission_rate) : (snap.data().commission_rate !== undefined ? snap.data().commission_rate : 40);
+      const commissionRate = (!isNaN(rateRaw) && rateRaw >= 0 && rateRaw <= 100) ? rateRaw : 40;
+      const rawMonths = req.body.commission_months;
+      const commissionMonths = (rawMonths === null || rawMonths === '') ? null : (rawMonths !== undefined ? (parseInt(rawMonths, 10) > 0 ? parseInt(rawMonths, 10) : null) : (snap.data().commission_months || null));
+      const partnerName = req.body.partner_name !== undefined ? String(req.body.partner_name).trim() : (snap.data().partner_name || '');
+      const businessName = req.body.business_name !== undefined ? String(req.body.business_name).trim() : (snap.data().business_name || '');
+
+      const patch = {
+        partner_name: partnerName,
+        business_name: businessName,
+        employeeName: businessName || partnerName || snap.data().employeeName || code,
+        town: req.body.town !== undefined ? String(req.body.town).trim() : (snap.data().town || ''),
+        phone: req.body.phone !== undefined ? String(req.body.phone).trim() : (snap.data().phone || ''),
+        commission_rate: commissionRate,
+        commission_months: commissionMonths,
+        notes: req.body.notes !== undefined ? String(req.body.notes).trim() : (snap.data().notes || ''),
+        updatedAt: new Date().toISOString()
+      };
+      await refDoc.update(patch);
+      return res.status(200).json({ success: true, code: { id: code, ...snap.data(), ...patch } });
     }
 
     if (action === 'toggle') {

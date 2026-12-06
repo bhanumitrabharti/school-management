@@ -267,7 +267,7 @@
     var collectedThisMonth = 0;
     var collectedThisMonthCount = 0;
     (paymentsList || []).forEach(function (pay) {
-      if (!pay) return;
+      if (!pay || pay.isVoided === true) return;
       if (pay.tenantId && testSet.has(pay.tenantId)) return;
       var dt = pay.date ? String(pay.date).slice(0, 7) : '';
       if (dt === curYm) {
@@ -355,6 +355,266 @@
     };
   }
 
+  function suggestPartnerCode(businessName, existingCodes) {
+    var existingSet = new Set();
+    if (Array.isArray(existingCodes)) {
+      existingCodes.forEach(function (c) {
+        if (c) existingSet.add(String(c).trim().toUpperCase());
+      });
+    } else if (existingCodes && typeof existingCodes.has === 'function') {
+      existingCodes.forEach(function (c) {
+        if (c) existingSet.add(String(c).trim().toUpperCase());
+      });
+    }
+    var cleaned = String(businessName || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!cleaned) cleaned = 'PARTNER';
+    var base = cleaned.slice(0, 12);
+    while (base.length < 3) base += '0';
+    if (!existingSet.has(base)) return base;
+    for (var n = 2; n < 1000; n++) {
+      var suffix = String(n);
+      var candidate = cleaned.slice(0, Math.max(1, 12 - suffix.length)) + suffix;
+      while (candidate.length < 3) candidate += '0';
+      if (!existingSet.has(candidate)) return candidate;
+    }
+    return base;
+  }
+
+  function recomputePaidUntilFromPayments(paymentsList, defaultCycle) {
+    var active = (paymentsList || []).filter(function (p) {
+      return p && p.isVoided !== true && Number(p.amount || 0) > 0;
+    }).slice();
+    active.sort(function (a, b) {
+      var da = String(a.date || '').slice(0, 10);
+      var db = String(b.date || '').slice(0, 10);
+      if (da !== db) return da.localeCompare(db);
+      var ca = String(a.created_at || '');
+      var cb = String(b.created_at || '');
+      if (ca !== cb) return ca.localeCompare(cb);
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    });
+
+    var paidUntil = '';
+    var totalAmount = 0;
+    active.forEach(function (p) {
+      totalAmount += Number(p.amount || 0);
+      var cyc = p.billing_cycle || defaultCycle || 'monthly';
+      var res = extendPaidUntil(paidUntil, cyc, p.date);
+      paidUntil = res.paid_until;
+    });
+
+    return {
+      paid_until: paidUntil,
+      activeCount: active.length,
+      totalAmount: Math.round(totalAmount * 100) / 100
+    };
+  }
+
+  function computeCommissionBaseAmount(amount, gstIncluded) {
+    var amt = Number(amount || 0);
+    if (isNaN(amt) || amt <= 0) return 0;
+    if (gstIncluded === true) {
+      return Math.round(amt / 1.18);
+    }
+    return Math.round(amt * 100) / 100;
+  }
+
+  function isWithinCommissionWindow(firstPaidDateYmd, paymentDateYmd, commissionMonths) {
+    if (commissionMonths === null || commissionMonths === undefined || commissionMonths === '') return true;
+    var monthsNum = Number(commissionMonths);
+    if (isNaN(monthsNum) || monthsNum <= 0) return true;
+    var firstYmd = String(firstPaidDateYmd || '').slice(0, 10);
+    var payYmd = String(paymentDateYmd || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(firstYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(payYmd)) return true;
+    if (payYmd < firstYmd) return true;
+    var cutoffYmd = addCalendarMonths(firstYmd, monthsNum);
+    return payYmd < cutoffYmd;
+  }
+
+  function computeCommissionRecord(opts) {
+    var o = opts || {};
+    var tenantId = o.tenantId ? String(o.tenantId).trim() : '';
+    var payment = o.payment;
+    var sub = o.sub || null;
+    var partner = o.partnerDoc || null;
+    if (!tenantId || !payment || !payment.id) return null;
+    if (payment.isVoided === true || Number(payment.amount || 0) <= 0) return null;
+    if (!partner || partner.type !== 'partner' || partner.active === false) return null;
+
+    var payDate = (payment.date && /^\d{4}-\d{2}-\d{2}/.test(String(payment.date)))
+      ? String(payment.date).slice(0, 10)
+      : getIstDateString();
+    var firstPaid = (o.firstPaidDateYmd && /^\d{4}-\d{2}-\d{2}/.test(String(o.firstPaidDateYmd)))
+      ? String(o.firstPaidDateYmd).slice(0, 10)
+      : payDate;
+
+    if (!isWithinCommissionWindow(firstPaid, payDate, partner.commission_months)) {
+      return null;
+    }
+
+    var gstInc = !!(sub && sub.gst_included);
+    var baseAmt = computeCommissionBaseAmount(payment.amount, gstInc);
+    var rate = (partner.commission_rate !== undefined && partner.commission_rate !== null && partner.commission_rate !== '')
+      ? Number(partner.commission_rate)
+      : 40;
+    if (isNaN(rate) || rate < 0) rate = 40;
+    var commAmt = Math.round(baseAmt * (rate / 100));
+
+    return {
+      id: tenantId + '_' + payment.id,
+      partner_code: String(partner.code || '').trim().toUpperCase(),
+      partner_name: partner.partner_name || partner.business_name || partner.employeeName || '',
+      tenantId: tenantId,
+      school_name: o.schoolName || tenantId,
+      payment_id: payment.id,
+      payment_date: payDate,
+      payment_amount: baseAmt,
+      raw_amount: Number(payment.amount || 0),
+      gst_included: gstInc,
+      rate: rate,
+      commission_amount: commAmt,
+      status: 'pending',
+      needs_recovery: false,
+      paid_at: null,
+      paid_reference: '',
+      created_at: o.createdAtIso || new Date().toISOString()
+    };
+  }
+
+  function applyVoidToCommission(commDoc, voidReason, voidedAtIso) {
+    if (!commDoc) return null;
+    var ts = voidedAtIso || new Date().toISOString();
+    var reason = String(voidReason || '').trim() || 'Payment voided';
+    if (commDoc.status === 'paid') {
+      return {
+        status: 'paid',
+        needs_recovery: true,
+        voided_at: ts,
+        void_reason: reason
+      };
+    }
+    return {
+      status: 'void',
+      needs_recovery: false,
+      voided_at: ts,
+      void_reason: reason
+    };
+  }
+
+  function computePartnerSummaryStats(partnersList, leadsList, uniqueSchoolsList, subsByTenantId, commissionsList) {
+    var byCode = {};
+    var subsMap = subsByTenantId || {};
+    (partnersList || []).forEach(function (p) {
+      if (!p || !p.code) return;
+      var code = String(p.code).trim().toUpperCase();
+      byCode[code] = {
+        partner: p,
+        code: code,
+        leadsCount: 0,
+        schoolsCount: 0,
+        activatedCount: 0,
+        paidCount: 0,
+        pendingAmount: 0,
+        paidAmount: 0,
+        recoveryCount: 0,
+        recoveryAmount: 0,
+        totalPaymentsBase: 0,
+        lastActivityAt: p.created_at || p.createdAt || null
+      };
+    });
+
+    function bumpLast(bucket, isoVal) {
+      if (!isoVal) return;
+      var s = String(isoVal);
+      if (!bucket.lastActivityAt || s > bucket.lastActivityAt) {
+        bucket.lastActivityAt = s;
+      }
+    }
+
+    (leadsList || []).forEach(function (l) {
+      if (!l || !l.ref_code || isObviousTestLead(l)) return;
+      var c = String(l.ref_code).trim().toUpperCase();
+      if (!byCode[c]) return;
+      byCode[c].leadsCount += 1;
+      bumpLast(byCode[c], l.createdAt || l.next_followup_date);
+    });
+
+    (uniqueSchoolsList || []).forEach(function (s) {
+      if (!s || s.is_test === true || s.archived === true) return;
+      var tid = s.school_id || s.doc_id;
+      var sub = tid ? subsMap[tid] : null;
+      var effCode = ((sub && sub.referral_code) || s.referral_code || (s.referral_attribution && s.referral_attribution.code) || '').trim().toUpperCase();
+      if (!effCode || !byCode[effCode]) return;
+      var b = byCode[effCode];
+      b.schoolsCount += 1;
+      var stg = s.stage || computeActivationStage(s, sub).stage;
+      if (stg === 'activated' || stg === 'paid' || stg === 'renewal_due' || stg === 'lapsed') {
+        b.activatedCount += 1;
+      }
+      if (stg === 'paid' || stg === 'renewal_due') {
+        b.paidCount += 1;
+      }
+      bumpLast(b, s.lastActivityAt || s.created_at);
+    });
+
+    var totalPendingCommission = 0;
+    var partnersWithPendingSet = new Set();
+    var pendingByCode = {};
+    (commissionsList || []).forEach(function (cm) {
+      if (!cm || !cm.partner_code) return;
+      var c = String(cm.partner_code).trim().toUpperCase();
+      var b = byCode[c];
+      var amt = Math.round(Number(cm.commission_amount || 0));
+      var baseAmt = Number(cm.payment_amount || 0);
+      if (b) bumpLast(b, cm.paid_at || cm.created_at || cm.payment_date);
+      if (cm.status === 'pending') {
+        totalPendingCommission += amt;
+        partnersWithPendingSet.add(c);
+        pendingByCode[c] = (pendingByCode[c] || 0) + amt;
+        if (b) {
+          b.pendingAmount += amt;
+          b.totalPaymentsBase += baseAmt;
+        }
+      } else if (cm.status === 'paid') {
+        if (b) {
+          b.paidAmount += amt;
+          b.totalPaymentsBase += baseAmt;
+          if (cm.needs_recovery) {
+            b.recoveryCount += 1;
+            b.recoveryAmount += amt;
+          }
+        }
+      }
+    });
+
+    return {
+      byCode: byCode,
+      totalPendingCommission: Math.round(totalPendingCommission),
+      partnersWithPendingCount: partnersWithPendingSet.size
+    };
+  }
+
+  function buildPartnerWhatsAppStatement(partner, stats, ledgerRows) {
+    var p = partner || {};
+    var st = stats || {};
+    var lines = (ledgerRows || []).filter(function (r) { return r && r.status !== 'void'; });
+    var totalEarned = lines.reduce(function (s, r) { return s + Number(r.commission_amount || 0); }, 0);
+    var totalPaid = lines.filter(function (r) { return r.status === 'paid'; }).reduce(function (s, r) { return s + Number(r.commission_amount || 0); }, 0);
+    var balance = Math.max(0, totalEarned - totalPaid);
+    var paymentsSum = lines.reduce(function (s, r) { return s + Number(r.payment_amount || 0); }, 0);
+
+    return [
+      'Pitthu School ERP - Partner Commission Statement',
+      'Partner: ' + (p.business_name || p.partner_name || p.code) + (p.partner_name && p.business_name ? (' (' + p.partner_name + ')') : ''),
+      'Code: ' + (p.code || ''),
+      'Referred Schools: ' + Number(st.schoolsCount || 0) + ' (Activated: ' + Number(st.activatedCount || 0) + ', Paid: ' + Number(st.paidCount || 0) + ')',
+      'Eligible Subscription Payments: ₹' + Math.round(paymentsSum).toLocaleString('en-IN'),
+      'Total Commission (' + (p.commission_rate !== undefined && p.commission_rate !== null ? p.commission_rate : 40) + '%): ₹' + Math.round(totalEarned).toLocaleString('en-IN'),
+      'Paid So Far: ₹' + Math.round(totalPaid).toLocaleString('en-IN'),
+      'Balance Pending: ₹' + Math.round(balance).toLocaleString('en-IN')
+    ].join('\n');
+  }
+
   return {
     PLAN_PRESETS: PLAN_PRESETS,
     FUNNEL_STAGES: FUNNEL_STAGES,
@@ -362,12 +622,20 @@
     diffDaysYmd: diffDaysYmd,
     addCalendarMonths: addCalendarMonths,
     extendPaidUntil: extendPaidUntil,
+    recomputePaidUntilFromPayments: recomputePaidUntilFromPayments,
     computeActivationStage: computeActivationStage,
     isSubscriptionOverdue: isSubscriptionOverdue,
     computeCallTodayEntry: computeCallTodayEntry,
     computeSubscriptionMetrics: computeSubscriptionMetrics,
     isObviousTestLead: isObviousTestLead,
     filterAndSortFollowups: filterAndSortFollowups,
-    formatPlanDisplay: formatPlanDisplay
+    formatPlanDisplay: formatPlanDisplay,
+    suggestPartnerCode: suggestPartnerCode,
+    computeCommissionBaseAmount: computeCommissionBaseAmount,
+    isWithinCommissionWindow: isWithinCommissionWindow,
+    computeCommissionRecord: computeCommissionRecord,
+    applyVoidToCommission: applyVoidToCommission,
+    computePartnerSummaryStats: computePartnerSummaryStats,
+    buildPartnerWhatsAppStatement: buildPartnerWhatsAppStatement
   };
 }));

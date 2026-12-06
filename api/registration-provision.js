@@ -113,8 +113,8 @@ module.exports = async function handler(req, res) {
     city: regData.city,
     state: regData.state,
     onboardingSource: 'self_service',
-    referralCode: regData.referralCode,
-    referralAttribution: regData.referralAttribution,
+    referralCode: (regData.referralAttribution && regData.referralAttribution.code) ? regData.referralAttribution.code : null,
+    referralAttribution: regData.referralAttribution || null,
     setupCompletedBySuperAdmin: false // self-service school
   };
 
@@ -161,9 +161,10 @@ module.exports = async function handler(req, res) {
       funnel: updatedFunnel
     });
 
-    // 6. Referral code usage count increment
-    if (regData.referralCode) {
-      const refCodeRef = db.collection('referral_codes').doc(regData.referralCode);
+    // 6. Referral code usage count increment (only for verified active attribution)
+    const verifiedRefCode = regData.referralAttribution && regData.referralAttribution.code;
+    if (verifiedRefCode) {
+      const refCodeRef = db.collection('referral_codes').doc(verifiedRefCode);
       batch.set(refCodeRef, {
         usesCount: getFirebaseAdmin().firestore.FieldValue.increment(1),
         lastUsedAt: nowIso

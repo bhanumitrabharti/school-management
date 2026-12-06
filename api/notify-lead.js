@@ -57,7 +57,7 @@ export default async function handler(req, res) {
 👥 Students: ${body.studentCount || 'N/A'}
 🕐 Best Time: ${body.bestTimeToCall || 'N/A'}
 📱 Current: ${body.currentMethod || 'N/A'}
-💬 Message: ${body.message || 'None'}
+💬 Message: ${body.message || 'None'}${body.refCode ? `\n🤝 Partner Ref: ${String(body.refCode).trim().toUpperCase()}` : ''}
 
 ⚡ Respond within 2 hours!`;
 

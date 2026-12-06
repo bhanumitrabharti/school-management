@@ -100,6 +100,21 @@ window.saAuth = auth;
         loaded: false
     };
 
+    window.saPartnersCache = {
+        list: [],
+        allCodes: [],
+        byCode: {},
+        loaded: false
+    };
+
+    window.saCommissionsCache = {
+        list: [],
+        byId: {},
+        loaded: false
+    };
+
+    var currentPartnerDrawerCode = null;
+
     var saLeadsState = {
         search: '',
         status: 'all',
@@ -114,6 +129,8 @@ window.saAuth = auth;
     var ticketsUnsub = null;
     var logsUnsub = null;
     var subsUnsub = null;
+    var partnersUnsub = null;
+    var commissionsUnsub = null;
 
     function cleanupSuperAdminListeners() {
         if (schoolsUnsub) { schoolsUnsub(); schoolsUnsub = null; }
@@ -121,6 +138,71 @@ window.saAuth = auth;
         if (ticketsUnsub) { ticketsUnsub(); ticketsUnsub = null; }
         if (logsUnsub) { logsUnsub(); logsUnsub = null; }
         if (subsUnsub) { subsUnsub(); subsUnsub = null; }
+        if (partnersUnsub) { partnersUnsub(); partnersUnsub = null; }
+        if (commissionsUnsub) { commissionsUnsub(); commissionsUnsub = null; }
+    }
+
+    function initPartnersAndCommissionsListeners() {
+        if (!auth.currentUser || auth.currentUser.uid !== SUPER_ADMIN_UID) return;
+        if (!partnersUnsub) {
+            try {
+                partnersUnsub = onSnapshot(collection(db, 'referral_codes'), function (snapshot) {
+                    var all = [];
+                    var partners = [];
+                    var byCode = {};
+                    snapshot.forEach(function (dSnap) {
+                        var rec = Object.assign({ id: dSnap.id, code: dSnap.id }, dSnap.data() || {});
+                        all.push(rec);
+                        if (rec.type === 'partner') {
+                            partners.push(rec);
+                            byCode[String(rec.code).toUpperCase()] = rec;
+                        }
+                    });
+                    window.saPartnersCache.allCodes = all;
+                    window.saPartnersCache.list = partners;
+                    window.saPartnersCache.byCode = byCode;
+                    window.saPartnersCache.loaded = true;
+                    renderDashboard();
+                    var activeNav = document.querySelector('.sa-nav-item.active');
+                    var tabId = activeNav && activeNav.getAttribute('data-tab');
+                    if (tabId === 'partners') renderPartnersTab();
+                    if (tabId === 'leads') renderLeadsTab();
+                    if (currentPartnerDrawerCode) renderPartnerDrawerBody(currentPartnerDrawerCode);
+                }, function (err) {
+                    console.warn('[SA Partners] onSnapshot warning:', err && err.message);
+                });
+            } catch (e) {
+                console.warn('[SA Partners] init warning:', e && e.message);
+            }
+        }
+        if (!commissionsUnsub) {
+            try {
+                commissionsUnsub = onSnapshot(collection(db, 'sa_commissions'), function (snapshot) {
+                    var list = [];
+                    var byId = {};
+                    snapshot.forEach(function (dSnap) {
+                        var cm = Object.assign({ id: dSnap.id }, dSnap.data() || {});
+                        list.push(cm);
+                        byId[dSnap.id] = cm;
+                    });
+                    list.sort(function (a, b) {
+                        return String(b.payment_date || b.created_at || '').localeCompare(String(a.payment_date || a.created_at || ''));
+                    });
+                    window.saCommissionsCache.list = list;
+                    window.saCommissionsCache.byId = byId;
+                    window.saCommissionsCache.loaded = true;
+                    renderDashboard();
+                    var activeNav = document.querySelector('.sa-nav-item.active');
+                    var tabId = activeNav && activeNav.getAttribute('data-tab');
+                    if (tabId === 'partners') renderPartnersTab();
+                    if (currentPartnerDrawerCode) renderPartnerDrawerBody(currentPartnerDrawerCode);
+                }, function (err) {
+                    console.warn('[SA Commissions] onSnapshot warning:', err && err.message);
+                });
+            } catch (e) {
+                console.warn('[SA Commissions] init warning:', e && e.message);
+            }
+        }
     }
 
     function initSubscriptionsListener() {
@@ -179,6 +261,10 @@ window.saAuth = auth;
             renderDashboard();
         } else if (tabId === 'schools') {
             renderSchoolsTab();
+        } else if (tabId === 'leads') {
+            renderLeadsTab();
+        } else if (tabId === 'partners') {
+            renderPartnersTab();
         } else if (tabId === 'tickets') {
             renderTicketsTab();
         } else if (tabId === 'recovery') {
@@ -568,9 +654,17 @@ window.saAuth = auth;
                 health === 'test' ? '&#x26AA; Test' : '&#x1F534; Dormant';
         }
         if (subEl) {
-            subEl.textContent = (school.subdomain ? school.subdomain + '.ctrlshifts.in' : schoolId) +
-                (school.phone ? ' • ' + school.phone : '') +
-                (school.email ? ' • ' + school.email : '');
+            var pSrc = school.phone_source || cachedPulse.phone_source;
+            var dispPhone = school.phone || cachedPulse.phone || '';
+            var phoneHtml = escapeHTML(school.subdomain ? school.subdomain + '.ctrlshifts.in' : schoolId);
+            if (dispPhone) {
+                phoneHtml += ' &bull; <span class="sa-phone-selectable">' + escapeHTML(dispPhone) + '</span>';
+                if (pSrc && pSrc !== 'school') {
+                    phoneHtml += ' <span style="font-size:10.5px;opacity:0.65;">(' + escapeHTML(pSrc) + ')</span>';
+                }
+            }
+            if (school.email) phoneHtml += ' &bull; ' + escapeHTML(school.email);
+            subEl.innerHTML = phoneHtml;
         }
         bodyEl.innerHTML = '<div style="text-align:center;padding:36px;color:rgba(148,163,184,0.85);">Loading 30-day activity strip &amp; fee logs...</div>';
         overlay.classList.add('active');
@@ -631,8 +725,23 @@ window.saAuth = auth;
         var curPaidUntil = (sub && sub.paid_until) || '';
         var curStartDate = (sub && sub.start_date) || todayIst;
         var curTrialEnds = (sub && sub.trial_ends_at) || '';
-        var curRefCode = (sub && sub.referral_code) || d.referral_code || '';
+        var regRefCode = String(d.referral_code || '').trim().toUpperCase();
+        var curRefCode = String((sub && sub.referral_code) || regRefCode || '').trim().toUpperCase();
         var curNotes = (sub && sub.notes) || '';
+
+        var partnerList = (window.saPartnersCache && window.saPartnersCache.list) || [];
+        var refOptions = ['<option value="">— None —</option>'];
+        var seenRefCodes = new Set();
+        partnerList.forEach(function (pt) {
+            var c = String(pt.code || '').toUpperCase();
+            if (!c) return;
+            seenRefCodes.add(c);
+            var lbl = c + ' — ' + (pt.business_name || pt.partner_name || c) + (pt.active === false ? ' [Inactive]' : '');
+            refOptions.push('<option value="' + escapeAttr(c) + '"' + (curRefCode === c ? ' selected' : '') + '>' + escapeHTML(lbl) + '</option>');
+        });
+        if (curRefCode && !seenRefCodes.has(curRefCode)) {
+            refOptions.push('<option value="' + escapeAttr(curRefCode) + '" selected>' + escapeHTML(curRefCode + ' (Existing / Code)') + '</option>');
+        }
 
         var logsHtml = '';
         var logs = d.recentFeeLogs || [];
@@ -666,6 +775,7 @@ window.saAuth = auth;
                     '<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;flex-wrap:wrap;">' +
                         '<span class="sa-stage-pill" style="color:' + escapeAttr(stageObj.color) + ';background:rgba(255,255,255,0.04);">Stage: ' + escapeHTML(stageObj.label) + '</span>' +
                         '<span style="font-size:11.5px;opacity:0.8;">Plan: <strong>' + escapeHTML(planInfo.text) + '</strong></span>' +
+                        getPartnerBadgeHtml(curRefCode, true) +
                     '</div>' +
                     '<div style="font-size:13px;font-weight:600;">' + escapeHTML(d.whatStopped || '—') + '</div>' +
                 '</div>' +
@@ -706,7 +816,7 @@ window.saAuth = auth;
                     '<div class="sa-crm-field"><label>Start Date</label><input type="date" id="sa-sub-start-date" value="' + escapeAttr(curStartDate) + '"></div>' +
                     '<div class="sa-crm-field"><label>Paid Until</label><input type="date" id="sa-sub-paid-until" value="' + escapeAttr(curPaidUntil) + '"></div>' +
                     '<div class="sa-crm-field"><label>Trial Ends At</label><input type="date" id="sa-sub-trial-ends" value="' + escapeAttr(curTrialEnds) + '"></div>' +
-                    '<div class="sa-crm-field"><label>Referral Code</label><input type="text" id="sa-sub-referral" value="' + escapeAttr(curRefCode) + '" placeholder="Optional"></div>' +
+                    '<div class="sa-crm-field"><label>Referral / Partner Code</label><select id="sa-sub-referral" data-reg-code="' + escapeAttr(regRefCode) + '">' + refOptions.join('') + '</select></div>' +
                 '</div>' +
                 '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px;">' +
                     '<label style="font-size:12px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="sa-sub-gst"' + (curGst ? ' checked' : '') + '> GST Included</label>' +
@@ -797,22 +907,136 @@ window.saAuth = auth;
             var pSnap = await getDocs(query(collection(db, 'sa_subscriptions', tenantId, 'payments'), orderBy('date', 'desc')));
             var items = [];
             pSnap.forEach(function (docSnap) {
-                items.push(Object.assign({ id: docSnap.id }, docSnap.data() || {}));
+                items.push(Object.assign({ id: docSnap.id, tenantId: tenantId }, docSnap.data() || {}));
             });
+            // Keep saSubsCache.payments in sync for this tenant
+            if (window.saSubsCache && Array.isArray(window.saSubsCache.payments)) {
+                window.saSubsCache.payments = window.saSubsCache.payments.filter(function (p) { return p.tenantId !== tenantId; }).concat(items);
+                renderDashboard();
+            }
             if (items.length === 0) {
                 box.innerHTML = '<div style="opacity:0.65;">No subscription payments recorded yet.</div>';
                 return;
             }
-            box.innerHTML = items.map(function (p) {
-                return '<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 8px;border-bottom:1px solid rgba(255,255,255,0.06);">' +
-                    '<div><strong>' + escapeHTML(p.date || '—') + '</strong> &bull; ' + escapeHTML(String(p.mode || 'other').toUpperCase()) +
-                    (p.period_from && p.period_to ? ' <span style="opacity:0.7;">(' + escapeHTML(p.period_from) + ' &rarr; ' + escapeHTML(p.period_to) + ')</span>' : '') +
-                    (p.reference ? ' &bull; <span style="opacity:0.75;">' + escapeHTML(p.reference) + '</span>' : '') + '</div>' +
-                    '<strong style="color:#34d399;white-space:nowrap;">&#8377;' + Number(p.amount || 0).toLocaleString('en-IN') + '</strong>' +
+            var activeTotal = items.reduce(function (s, p) {
+                return s + (p.isVoided ? 0 : Number(p.amount || 0));
+            }, 0);
+            var headerHtml = '<div style="font-size:11.5px;color:#34d399;margin-bottom:6px;font-weight:600;">Active Paid Total: &#8377;' + activeTotal.toLocaleString('en-IN') + '</div>';
+            box.innerHTML = headerHtml + items.map(function (p) {
+                var isVoided = p.isVoided === true;
+                var pid = escapeAttr(p.id);
+                var amtColor = isVoided ? '#94a3b8' : '#34d399';
+                var strikeStyle = isVoided ? 'text-decoration:line-through;opacity:0.6;' : '';
+                return '<div class="sa-pay-row" data-payment-id="' + pid + '" style="padding:7px 8px;border-bottom:1px solid rgba(255,255,255,0.06);">' +
+                    '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                        '<div style="' + strikeStyle + '"><strong>' + escapeHTML(p.date || '—') + '</strong> &bull; ' + escapeHTML(String(p.mode || 'other').toUpperCase()) +
+                        (p.period_from && p.period_to ? ' <span style="opacity:0.7;">(' + escapeHTML(p.period_from) + ' &rarr; ' + escapeHTML(p.period_to) + ')</span>' : '') +
+                        (p.reference ? ' &bull; <span style="opacity:0.75;">' + escapeHTML(p.reference) + '</span>' : '') + '</div>' +
+                        '<div style="display:flex;align-items:center;gap:8px;">' +
+                            '<strong style="color:' + amtColor + ';white-space:nowrap;' + strikeStyle + '">&#8377;' + Number(p.amount || 0).toLocaleString('en-IN') + '</strong>' +
+                            (isVoided
+                                ? '<span class="sa-voided-badge">Voided' + (p.void_reason ? (': ' + escapeHTML(p.void_reason)) : '') + '</span>'
+                                : '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-btn-void-pay" data-payment-id="' + pid + '" data-tenant-id="' + escapeAttr(tenantId) + '" style="color:#fca5a5;border-color:rgba(239,68,68,0.35);padding:2px 8px;font-size:11px;">Void</button>') +
+                        '</div>' +
+                    '</div>' +
+                    (!isVoided ? '<div class="sa-void-inline-form" id="sa-void-form-' + pid + '" style="display:none;margin-top:6px;gap:6px;align-items:center;flex-wrap:wrap;">' +
+                        '<input type="text" class="sa-void-reason-input" id="sa-void-reason-' + pid + '" placeholder="Required reason for voiding..." style="flex:1;min-width:160px;padding:5px 8px;border-radius:6px;border:1px solid rgba(239,68,68,0.4);background:rgba(15,23,42,0.8);color:#fff;font-size:12px;">' +
+                        '<button type="button" class="sa-btn sa-btn-danger sa-btn-xs sa-btn-void-confirm" data-payment-id="' + pid + '" data-tenant-id="' + escapeAttr(tenantId) + '">Confirm Void</button>' +
+                        '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-btn-void-cancel" data-payment-id="' + pid + '">Cancel</button>' +
+                    '</div>' : '') +
                 '</div>';
             }).join('');
+
+            box.querySelectorAll('.sa-btn-void-pay').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    var pid = btn.getAttribute('data-payment-id');
+                    var formEl = document.getElementById('sa-void-form-' + pid);
+                    if (formEl) {
+                        formEl.style.display = 'flex';
+                        var inp = document.getElementById('sa-void-reason-' + pid);
+                        if (inp) inp.focus();
+                    }
+                });
+            });
+            box.querySelectorAll('.sa-btn-void-cancel').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    var pid = btn.getAttribute('data-payment-id');
+                    var formEl = document.getElementById('sa-void-form-' + pid);
+                    if (formEl) formEl.style.display = 'none';
+                });
+            });
+            box.querySelectorAll('.sa-btn-void-confirm').forEach(function (btn) {
+                btn.addEventListener('click', async function () {
+                    var pid = btn.getAttribute('data-payment-id');
+                    var tid = btn.getAttribute('data-tenant-id');
+                    var inp = document.getElementById('sa-void-reason-' + pid);
+                    var reason = inp ? inp.value.trim() : '';
+                    if (!reason) {
+                        showToast('Void reason is required.', 'error');
+                        if (inp) inp.focus();
+                        return;
+                    }
+                    await voidSubscriptionPayment(tid, pid, reason);
+                });
+            });
         } catch (err) {
             box.innerHTML = '<div style="color:#fca5a5;">Could not load payments: ' + escapeHTML(err.message || '') + '</div>';
+        }
+    }
+
+    async function voidSubscriptionPayment(tenantId, paymentId, voidReason) {
+        if (!tenantId || !paymentId || !voidReason) return;
+        var nowIso = new Date().toISOString();
+        try {
+            await setDoc(doc(db, 'sa_subscriptions', tenantId, 'payments', paymentId), {
+                isVoided: true,
+                voided_at: nowIso,
+                void_reason: String(voidReason).trim()
+            }, { merge: true });
+
+            var pSnap = await getDocs(collection(db, 'sa_subscriptions', tenantId, 'payments'));
+            var allPays = [];
+            pSnap.forEach(function (d) { allPays.push(Object.assign({ id: d.id }, d.data() || {})); });
+
+            var curSub = (window.saSubsCache && window.saSubsCache.byTenantId && window.saSubsCache.byTenantId[tenantId]) || {};
+            var recomp = window.SaSalesUtils
+                ? window.SaSalesUtils.recomputePaidUntilFromPayments(allPays, curSub.billing_cycle || 'monthly')
+                : { paid_until: '' };
+
+            var subUpdate = { paid_until: recomp.paid_until, updated_at: nowIso };
+            if (recomp.activeCount === 0 && curSub.status === 'active') {
+                subUpdate.status = (curSub.plan === 'free_trial') ? 'trial' : 'overdue';
+            }
+            await setDoc(doc(db, 'sa_subscriptions', tenantId), subUpdate, { merge: true });
+
+            if (window.saSubsCache && window.saSubsCache.byTenantId && window.saSubsCache.byTenantId[tenantId]) {
+                Object.assign(window.saSubsCache.byTenantId[tenantId], subUpdate);
+            }
+            var paidUntilEl = document.getElementById('sa-sub-paid-until');
+            if (paidUntilEl) paidUntilEl.value = recomp.paid_until || '';
+            var statusEl = document.getElementById('sa-sub-status');
+            if (statusEl && subUpdate.status) statusEl.value = subUpdate.status;
+
+            // Update linked commission doc if exists
+            var commId = tenantId + '_' + paymentId;
+            try {
+                var cSnap = await getDoc(doc(db, 'sa_commissions', commId));
+                if (cSnap.exists()) {
+                    var cPatch = window.SaSalesUtils
+                        ? window.SaSalesUtils.applyVoidToCommission(cSnap.data(), voidReason, nowIso)
+                        : { status: (cSnap.data().status === 'paid' ? 'paid' : 'void'), needs_recovery: cSnap.data().status === 'paid', voided_at: nowIso, void_reason: voidReason };
+                    await setDoc(doc(db, 'sa_commissions', commId), cPatch, { merge: true });
+                }
+            } catch (cErr) {
+                console.warn('[SA Comm] Void sync warning:', cErr && cErr.message);
+            }
+
+            showToast('Payment voided and paid_until recomputed.', 'success');
+            await loadSubscriptionPaymentsList(tenantId);
+            fetchPulseData(true);
+        } catch (err) {
+            console.error('[SA Subs] Void failed:', err);
+            showToast('Failed to void payment: ' + (err.message || err), 'error');
         }
     }
 
@@ -829,6 +1053,10 @@ window.saAuth = auth;
         var notesEl = document.getElementById('sa-sub-notes');
         if (!planEl) return;
 
+        var refCodeVal = refEl ? refEl.value.trim().toUpperCase() : '';
+        var regCodeAttr = refEl ? String(refEl.getAttribute('data-reg-code') || '').trim().toUpperCase() : '';
+        var attrSource = refCodeVal ? ((regCodeAttr && regCodeAttr === refCodeVal) ? 'registration' : 'manual') : '';
+
         var payload = {
             tenantId: tenantId,
             schoolName: schoolName || tenantId,
@@ -840,7 +1068,8 @@ window.saAuth = auth;
             start_date: startEl ? startEl.value : '',
             paid_until: paidUntilEl ? paidUntilEl.value : '',
             trial_ends_at: trialEl ? trialEl.value : '',
-            referral_code: refEl ? refEl.value.trim() : '',
+            referral_code: refCodeVal,
+            attribution_source: attrSource,
             notes: notesEl ? notesEl.value.trim() : '',
             updated_at: new Date().toISOString()
         };
@@ -882,18 +1111,23 @@ window.saAuth = auth;
             ? window.SaSalesUtils.extendPaidUntil(curPaidUntil, cycle, payDate)
             : { period_from: payDate, period_to: payDate, paid_until: payDate };
 
+        var curStatus = statusEl ? statusEl.value : 'active';
+        var nextStatus = (curStatus === 'cancelled') ? 'cancelled' : 'active';
+        var refCodeVal = refEl ? refEl.value.trim().toUpperCase() : '';
+        var regCodeAttr = refEl ? String(refEl.getAttribute('data-reg-code') || '').trim().toUpperCase() : '';
+        var attrSource = refCodeVal ? ((regCodeAttr && regCodeAttr === refCodeVal) ? 'registration' : 'manual') : '';
         var payRecord = {
             date: payDate,
             amount: payAmt,
             mode: payModeEl ? payModeEl.value : 'upi',
+            billing_cycle: cycle,
             reference: payRefEl ? payRefEl.value.trim() : '',
             period_from: ext.period_from,
             period_to: ext.period_to,
+            isVoided: false,
             created_at: new Date().toISOString()
         };
 
-        var curStatus = statusEl ? statusEl.value : 'active';
-        var nextStatus = (curStatus === 'cancelled') ? 'cancelled' : 'active';
         var subPayload = {
             tenantId: tenantId,
             schoolName: schoolName || tenantId,
@@ -904,14 +1138,48 @@ window.saAuth = auth;
             status: nextStatus,
             start_date: (startEl && startEl.value) || ext.period_from,
             paid_until: ext.paid_until,
-            referral_code: refEl ? refEl.value.trim() : '',
+            referral_code: refCodeVal,
+            attribution_source: attrSource,
             notes: notesEl ? notesEl.value.trim() : '',
             updated_at: new Date().toISOString()
         };
 
         try {
-            await addDoc(collection(db, 'sa_subscriptions', tenantId, 'payments'), payRecord);
+            var payDocRef = await addDoc(collection(db, 'sa_subscriptions', tenantId, 'payments'), payRecord);
             await setDoc(doc(db, 'sa_subscriptions', tenantId), subPayload, { merge: true });
+
+            // Automatically record idempotent partner commission if attributed to an active partner
+            if (refCodeVal && window.saPartnersCache && window.saPartnersCache.byCode && window.saPartnersCache.byCode[refCodeVal]) {
+                var partnerDoc = window.saPartnersCache.byCode[refCodeVal];
+                if (partnerDoc && partnerDoc.type === 'partner' && partnerDoc.active !== false) {
+                    var allPaysSnap = await getDocs(collection(db, 'sa_subscriptions', tenantId, 'payments'));
+                    var firstPaidDateYmd = payDate;
+                    allPaysSnap.forEach(function (ps) {
+                        var pd = ps.data() || {};
+                        if (pd.isVoided !== true && pd.date && String(pd.date).slice(0, 10) < firstPaidDateYmd) {
+                            firstPaidDateYmd = String(pd.date).slice(0, 10);
+                        }
+                    });
+                    var commRec = window.SaSalesUtils
+                        ? window.SaSalesUtils.computeCommissionRecord({
+                            tenantId: tenantId,
+                            schoolName: schoolName || tenantId,
+                            payment: Object.assign({ id: payDocRef.id }, payRecord),
+                            sub: subPayload,
+                            partnerDoc: partnerDoc,
+                            firstPaidDateYmd: firstPaidDateYmd
+                        })
+                        : null;
+                    if (commRec) {
+                        var cRef = doc(db, 'sa_commissions', commRec.id);
+                        var existingComm = await getDoc(cRef);
+                        if (!existingComm.exists()) {
+                            await setDoc(cRef, commRec);
+                        }
+                    }
+                }
+            }
+
             if (paidUntilEl) paidUntilEl.value = ext.paid_until;
             if (statusEl) statusEl.value = nextStatus;
             if (payRefEl) payRefEl.value = '';
@@ -1059,6 +1327,7 @@ window.saAuth = auth;
         await ensureDataLoaded();
         initLeadsListener();
         initSubscriptionsListener();
+        initPartnersAndCommissionsListeners();
         
         renderDashboard();
         fetchPulseData(false);
@@ -1294,7 +1563,7 @@ window.saAuth = auth;
                         <button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-copy-btn" data-copy-text="${escapeAttr(lead.phone || '')}" style="padding:1px 6px;font-size:10.5px;">Copy</button>
                     </div>
                 </td>
-                <td><span class="sa-feature-pill">${escapeHTML(effSource)}</span></td>
+                <td><span class="sa-feature-pill">${escapeHTML(effSource)}</span> ${lead.ref_code ? ('<div>' + getPartnerBadgeHtml(lead.ref_code, true) + '</div>') : ''}</td>
                 <td>${isOverdue ? '<span class="sa-overdue-badge">' + escapeHTML(fDate) + ' (Overdue)</span>' : escapeHTML(fDate)}</td>
                 <td>${escapeHTML(lead.owner || '—')}</td>
                 <td>
@@ -1414,7 +1683,7 @@ window.saAuth = auth;
         body.innerHTML = `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);">
                 <div>
-                    <div style="font-size:13px;font-weight:700;">${escapeHTML(lead.ownerName || 'Contact')} &bull; <span class="sa-phone-selectable">${escapeHTML(lead.phone || '')}</span></div>
+                    <div style="font-size:13px;font-weight:700;">${escapeHTML(lead.ownerName || 'Contact')} &bull; <span class="sa-phone-selectable">${escapeHTML(lead.phone || '')}</span> ${getPartnerBadgeHtml(lead.ref_code, true)}</div>
                     <div style="font-size:11.5px;opacity:0.7;">${escapeHTML(lead.city || '—')} &bull; Board: ${escapeHTML(lead.board || '—')} &bull; Students: ${escapeHTML(lead.studentCount || '—')} &bull; Setup: ${escapeHTML(lead.currentMethod || '—')}</div>
                     <div style="font-size:11px;opacity:0.65;">Submitted: ${escapeHTML(dateStr)}${lead.message ? (' &bull; Note: ' + escapeHTML(lead.message)) : ''}</div>
                 </div>
@@ -1452,6 +1721,7 @@ window.saAuth = auth;
                     <option value="other" ${curLostCat === 'other' ? 'selected' : ''}>Other</option>
                 </select></div>
                 <div class="sa-crm-field"><label>Lost Reason Details</label><input type="text" id="sa-crm-lost-text" value="${escapeAttr(curLostTxt)}" placeholder="Optional details"></div>
+                <div class="sa-crm-field"><label>Partner Ref Code</label><input type="text" id="sa-crm-ref-code" value="${escapeAttr(lead.ref_code || '')}" placeholder="Optional partner code" style="text-transform:uppercase;"></div>
             </div>
             <div style="display:flex;justify-content:flex-end;margin-bottom:14px;">
                 <button type="button" class="sa-btn sa-btn-primary sa-btn-xs" id="sa-crm-save-btn">Save CRM Fields</button>
@@ -1470,13 +1740,16 @@ window.saAuth = auth;
             var st = document.getElementById('sa-crm-status').value;
             var lostCat = document.getElementById('sa-crm-lost-cat').value;
             var lostTxt = document.getElementById('sa-crm-lost-text').value.trim();
+            var refInputEl = document.getElementById('sa-crm-ref-code');
+            var cleanRefCode = refInputEl ? refInputEl.value.trim().toUpperCase() : '';
             var patch = {
                 status: st,
                 next_followup_date: document.getElementById('sa-crm-followup').value || '',
                 demo_at: document.getElementById('sa-crm-demo-at').value || '',
                 owner: document.getElementById('sa-crm-owner').value.trim(),
                 source: document.getElementById('sa-crm-source').value,
-                linked_school_id: document.getElementById('sa-crm-linked-school').value || ''
+                linked_school_id: document.getElementById('sa-crm-linked-school').value || '',
+                ref_code: cleanRefCode || null
             };
             if (lostCat || lostTxt) {
                 patch.lost_reason = { category: lostCat || 'other', detail: lostTxt };
@@ -1599,6 +1872,48 @@ window.saAuth = auth;
         banner.classList.add('visible');
     }
 
+    function getEffectiveSchoolPartnerCode(school, sub) {
+        if (!school) return '';
+        var p = getSchoolPulse(school) || {};
+        var regCode = school.referral_code || (school.referral_attribution && school.referral_attribution.code) || p.referral_code || '';
+        var subCode = (sub && sub.referral_code) || '';
+        return String(subCode || regCode || '').trim().toUpperCase();
+    }
+
+    function getPartnerBadgeHtml(code, allowUnverified) {
+        var clean = String(code || '').trim().toUpperCase();
+        if (!clean) return '';
+        var pObj = window.saPartnersCache && window.saPartnersCache.byCode && window.saPartnersCache.byCode[clean];
+        if (pObj) {
+            return '<span class="sa-partner-badge" data-partner-code="' + escapeAttr(clean) + '" title="' + escapeAttr(pObj.business_name || pObj.partner_name || clean) + '" style="cursor:pointer;">&#x1F91D; ' + escapeHTML(clean) + '</span>';
+        }
+        if (!allowUnverified) return '';
+        return '<span class="sa-partner-badge unverified" title="Referral / unverified code">&#x1F91D; ' + escapeHTML(clean) + '</span>';
+    }
+
+    function computeAllPartnerStats() {
+        var data = loadData();
+        var nonArch = (data.schools || []).filter(function (s) { return s && s.archived !== true; });
+        var seen = {};
+        var uniqueNonTest = [];
+        nonArch.forEach(function (s) {
+            var tid = s.school_id || s.doc_id;
+            if (!tid || seen[tid] || s.is_test === true) return;
+            seen[tid] = true;
+            var p = getSchoolPulse(s) || {};
+            uniqueNonTest.push(Object.assign({}, p, s, { stage: getEffectiveStageObj(s).stage }));
+        });
+        return window.SaSalesUtils
+            ? window.SaSalesUtils.computePartnerSummaryStats(
+                (window.saPartnersCache && window.saPartnersCache.list) || [],
+                leadsCache || [],
+                uniqueNonTest,
+                (window.saSubsCache && window.saSubsCache.byTenantId) || {},
+                (window.saCommissionsCache && window.saCommissionsCache.list) || []
+              )
+            : { byCode: {}, totalPendingCommission: 0, partnersWithPendingCount: 0 };
+    }
+
     function renderRevenuePanel(allNonArchivedUnique) {
         var gridEl = document.getElementById('sa-revenue-grid');
         var listEl = document.getElementById('sa-renewals-30-list');
@@ -1620,12 +1935,15 @@ window.saAuth = auth;
               )
             : { mrr: 0, arr: 0, activePaidCount: 0, collectedThisMonth: 0, collectedThisMonthCount: 0, overdueCount: 0, overdueAmount: 0, renewalsDue30: [] };
 
+        var pStats = computeAllPartnerStats();
+
         gridEl.innerHTML = '' +
             '<div class="sa-rev-card"><div style="font-size:11px;opacity:0.65;text-transform:uppercase;">MRR</div><strong style="font-size:20px;color:#34d399;">&#8377;' + metrics.mrr.toLocaleString('en-IN', { maximumFractionDigits: 2 }) + '</strong><div style="font-size:11px;opacity:0.65;">' + metrics.activePaidCount + ' active paid</div></div>' +
             '<div class="sa-rev-card"><div style="font-size:11px;opacity:0.65;text-transform:uppercase;">ARR</div><strong style="font-size:20px;color:#60a5fa;">&#8377;' + metrics.arr.toLocaleString('en-IN', { maximumFractionDigits: 2 }) + '</strong><div style="font-size:11px;opacity:0.65;">Annualized run rate</div></div>' +
             '<div class="sa-rev-card"><div style="font-size:11px;opacity:0.65;text-transform:uppercase;">Collected (This Month)</div><strong style="font-size:20px;color:#34d399;">&#8377;' + metrics.collectedThisMonth.toLocaleString('en-IN') + '</strong><div style="font-size:11px;opacity:0.65;">' + metrics.collectedThisMonthCount + ' payments</div></div>' +
             '<div class="sa-rev-card"><div style="font-size:11px;opacity:0.65;text-transform:uppercase;">Overdue</div><strong style="font-size:20px;color:' + (metrics.overdueCount > 0 ? '#f87171' : '#e2e8f0') + ';">' + metrics.overdueCount + ' &bull; &#8377;' + metrics.overdueAmount.toLocaleString('en-IN') + '</strong><div style="font-size:11px;opacity:0.65;">Past paid_until</div></div>' +
-            '<div class="sa-rev-card"><div style="font-size:11px;opacity:0.65;text-transform:uppercase;">Renewals (Next 30d)</div><strong style="font-size:20px;color:#facc15;">' + metrics.renewalsDue30.length + '</strong><div style="font-size:11px;opacity:0.65;">Upcoming</div></div>';
+            '<div class="sa-rev-card"><div style="font-size:11px;opacity:0.65;text-transform:uppercase;">Renewals (Next 30d)</div><strong style="font-size:20px;color:#facc15;">' + metrics.renewalsDue30.length + '</strong><div style="font-size:11px;opacity:0.65;">Upcoming</div></div>' +
+            '<div class="sa-rev-card" id="sa-rev-comm-pending-card" style="cursor:pointer;" title="Click to open Partners & Payouts"><div style="font-size:11px;opacity:0.65;text-transform:uppercase;">Commission Pending</div><strong style="font-size:20px;color:#d8b4fe;">&#8377;' + pStats.totalPendingCommission.toLocaleString('en-IN') + '</strong><div style="font-size:11px;opacity:0.65;">' + pStats.partnersWithPendingCount + ' partner' + (pStats.partnersWithPendingCount === 1 ? '' : 's') + ' awaiting payout</div></div>';
 
         if (badgeEl) badgeEl.textContent = metrics.renewalsDue30.length + ' renewal' + (metrics.renewalsDue30.length === 1 ? '' : 's') + ' due in 30d';
         if (listEl) {
@@ -1716,7 +2034,12 @@ window.saAuth = auth;
             var s = entry.school;
             var p = entry.pulse;
             var h = p.health || getEffectiveHealth(s);
-            var phone = s.phone || p.phone || 'No phone';
+            var resolvedPhone = s.phone || p.phone || '';
+            var phoneSource = s.phone_source || p.phone_source || '';
+            var phone = resolvedPhone || 'No phone';
+            var phoneSourceBadge = (resolvedPhone && phoneSource && phoneSource !== 'school')
+                ? ' <span style="font-size:10px;opacity:0.6;">(' + escapeHTML(phoneSource) + ')</span>'
+                : '';
             var adminName = s.admin_name || p.admin_name || 'School Admin';
             var lastTxt = formatDaysAgoText(p.daysSinceLastActivity, p.lastActivityAt);
             var waText = 'Hi ' + adminName + ', checking in from Pitthu School ERP regarding ' + (s.school_name || s.school_id) + '. ' + entry.reason + ' — can we assist you?';
@@ -1732,8 +2055,8 @@ window.saAuth = auth;
                 '<div style="font-size:12px;color:' + (entry.bucket === 'overdue' ? '#f87171' : '#fbbf24') + ';">' + escapeHTML(entry.reason) + '</div>' +
                 '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;">' +
                     '<span style="opacity:0.75;">' + escapeHTML(adminName) + ':</span>' +
-                    '<span class="sa-phone-selectable">' + escapeHTML(phone) + '</span>' +
-                    (s.phone ? '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-copy-btn" data-copy-text="' + escapeAttr(phone) + '">Copy Phone</button>' : '') +
+                    '<span class="sa-phone-selectable">' + escapeHTML(phone) + '</span>' + phoneSourceBadge +
+                    (resolvedPhone ? '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-copy-btn" data-copy-text="' + escapeAttr(resolvedPhone) + '">Copy Phone</button>' : '') +
                     '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-copy-btn" data-copy-text="' + escapeAttr(waText) + '">Copy Msg</button>' +
                 '</div>' +
             '</div>';
@@ -1917,6 +2240,8 @@ window.saAuth = auth;
                 : '';
 
             var rowKey = school.doc_id || school.school_id;
+            var effPartnerCode = getEffectiveSchoolPartnerCode(school, sub);
+            var partnerPill = effPartnerCode ? (' ' + getPartnerBadgeHtml(effPartnerCode, false)) : '';
             var dupBadge = p.isDuplicateAlias
                 ? ' <span style="font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(96,165,250,0.16);color:#93c5fd;border:1px solid rgba(96,165,250,0.3);font-weight:600;">Same data &mdash; duplicate entry</span>'
                 : '';
@@ -1924,7 +2249,7 @@ window.saAuth = auth;
             html += '<tr class="sa-school-row" data-school-id="' + escapeAttr(rowKey) + '" data-idx="' + idx + '" style="cursor:pointer;">' +
                 '<td>' +
                     '<div class="sa-school-info">' +
-                        '<span class="sa-school-name">' + escapeHTML(school.school_name) + (school.status === 'Paused' ? ' <span class="sa-badge sa-badge-paused" style="font-size:10px;padding:1px 6px;">Paused</span>' : '') + dupBadge + '</span>' +
+                        '<span class="sa-school-name">' + escapeHTML(school.school_name) + (school.status === 'Paused' ? ' <span class="sa-badge sa-badge-paused" style="font-size:10px;padding:1px 6px;">Paused</span>' : '') + partnerPill + dupBadge + '</span>' +
                         '<a href="' + (window.location.hostname === 'localhost' ? 'http://' + school.subdomain + '.localhost:3000' : 'https://' + school.subdomain + '.ctrlshifts.in') + '" target="_blank" class="sa-subdomain-link" data-school-id="' + escapeAttr(school.school_id) + '">' + escapeHTML(school.subdomain) + '.ctrlshifts.in</a>' +
                     '</div>' +
                 '</td>' +
@@ -1977,6 +2302,458 @@ window.saAuth = auth;
         });
 
         schoolsTbody.innerHTML = html;
+    }
+
+    // ─── Partners & Commission Ledger Controller ───────────────
+    function renderPartnersTab(searchQueryOverride) {
+        var tbody = document.getElementById('sa-partners-tbody');
+        if (!tbody) return;
+
+        var partners = (window.saPartnersCache && window.saPartnersCache.list) || [];
+        var stats = computeAllPartnerStats();
+        var activePartnersCount = partners.filter(function (p) { return p && p.active !== false; }).length;
+        var totalRefSchools = 0;
+        var totalPaidComm = 0;
+        Object.keys(stats.byCode).forEach(function (c) {
+            totalRefSchools += stats.byCode[c].schoolsCount || 0;
+            totalPaidComm += stats.byCode[c].paidAmount || 0;
+        });
+
+        var elTot = document.getElementById('sa-partners-total');
+        var elSch = document.getElementById('sa-partners-referred-schools');
+        var elPend = document.getElementById('sa-partners-pending-total');
+        var elPaid = document.getElementById('sa-partners-paid-total');
+        if (elTot) elTot.textContent = String(activePartnersCount);
+        if (elSch) elSch.textContent = String(totalRefSchools);
+        if (elPend) elPend.innerHTML = '&#8377;' + Number(stats.totalPendingCommission || 0).toLocaleString('en-IN');
+        if (elPaid) elPaid.innerHTML = '&#8377;' + Number(totalPaidComm || 0).toLocaleString('en-IN');
+
+        var searchInput = document.getElementById('sa-partners-search');
+        var q = String(searchQueryOverride !== undefined ? searchQueryOverride : (searchInput ? searchInput.value : '')).trim().toLowerCase();
+
+        var filtered = partners.filter(function (p) {
+            if (!p) return false;
+            if (!q) return true;
+            return String(p.code || '').toLowerCase().indexOf(q) !== -1 ||
+                String(p.business_name || '').toLowerCase().indexOf(q) !== -1 ||
+                String(p.partner_name || '').toLowerCase().indexOf(q) !== -1 ||
+                String(p.town || '').toLowerCase().indexOf(q) !== -1;
+        });
+
+        if (filtered.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="10"><div class="sa-empty-state" style="padding:36px 20px;text-align:center;"><span class="material-icons-round" style="font-size:44px;opacity:0.4;">handshake</span><h3>No Partners Found</h3><p style="opacity:0.65;">Click "+ Add Partner" to onboard a local bookstore or referral partner.</p></div></td></tr>';
+            return;
+        }
+
+        filtered.sort(function (a, b) {
+            var sa = stats.byCode[String(a.code).toUpperCase()] || {};
+            var sb = stats.byCode[String(b.code).toUpperCase()] || {};
+            return (sb.pendingAmount || 0) - (sa.pendingAmount || 0) || (sb.schoolsCount || 0) - (sa.schoolsCount || 0);
+        });
+
+        tbody.innerHTML = filtered.map(function (p) {
+            var code = String(p.code || '').toUpperCase();
+            var st = stats.byCode[code] || {};
+            var isAct = p.active !== false;
+            var lastAct = st.lastActivityAt ? String(st.lastActivityAt).slice(0, 10) : '—';
+            var recBadge = (st.recoveryCount > 0)
+                ? '<div><span class="sa-recovery-badge">Needs recovery: &#8377;' + Number(st.recoveryAmount || 0).toLocaleString('en-IN') + '</span></div>'
+                : '';
+            return '<tr class="sa-partner-row" data-partner-code="' + escapeAttr(code) + '" style="cursor:pointer;">' +
+                '<td>' +
+                    '<div style="font-weight:700;">' + escapeHTML(p.business_name || p.partner_name || code) + '</div>' +
+                    '<div style="font-size:11.5px;opacity:0.75;">' + escapeHTML(p.partner_name || '') + ' &bull; <code>' + escapeHTML(code) + '</code> ' +
+                    (isAct ? '<span class="sa-badge sa-badge-active" style="font-size:10px;padding:1px 6px;">Active</span>' : '<span class="sa-badge sa-badge-paused" style="font-size:10px;padding:1px 6px;">Inactive</span>') +
+                    '</div>' +
+                '</td>' +
+                '<td>' + escapeHTML(p.town || '—') + '</td>' +
+                '<td><strong>' + Number(st.leadsCount || 0) + '</strong></td>' +
+                '<td><strong>' + Number(st.schoolsCount || 0) + '</strong></td>' +
+                '<td>' + Number(st.activatedCount || 0) + '</td>' +
+                '<td>' + Number(st.paidCount || 0) + '</td>' +
+                '<td><strong style="color:#fbbf24;">&#8377;' + Number(st.pendingAmount || 0).toLocaleString('en-IN') + '</strong>' + recBadge + '</td>' +
+                '<td><strong style="color:#34d399;">&#8377;' + Number(st.paidAmount || 0).toLocaleString('en-IN') + '</strong></td>' +
+                '<td>' + escapeHTML(lastAct) + '</td>' +
+                '<td>' +
+                    '<div class="sa-actions">' +
+                        '<button type="button" class="sa-action-btn btn-edit sa-btn-open-partner" data-partner-code="' + escapeAttr(code) + '"><span class="material-icons-round">qr_code_2</span> Open</button>' +
+                        '<button type="button" class="sa-action-btn sa-btn-toggle-partner" data-partner-code="' + escapeAttr(code) + '" data-next-active="' + (isAct ? 'false' : 'true') + '" style="background:rgba(148,163,184,0.14);color:#e2e8f0;border-color:rgba(148,163,184,0.28);">' + (isAct ? 'Disable' : 'Enable') + '</button>' +
+                    '</div>' +
+                '</td>' +
+            '</tr>';
+        }).join('');
+
+        tbody.querySelectorAll('.sa-partner-row').forEach(function (tr) {
+            tr.addEventListener('click', function (e) {
+                if (e.target.closest('button')) return;
+                openPartnerDrawer(tr.getAttribute('data-partner-code'));
+            });
+        });
+        tbody.querySelectorAll('.sa-btn-open-partner').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                openPartnerDrawer(btn.getAttribute('data-partner-code'));
+            });
+        });
+        tbody.querySelectorAll('.sa-btn-toggle-partner').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                togglePartnerActive(btn.getAttribute('data-partner-code'), btn.getAttribute('data-next-active') === 'true');
+            });
+        });
+    }
+
+    function openPartnerModal(existingPartner) {
+        var overlay = document.getElementById('sa-partner-modal-overlay');
+        var titleEl = document.getElementById('sa-partner-modal-title');
+        var modeEl = document.getElementById('sa-partner-edit-mode');
+        var busEl = document.getElementById('sa-pf-business');
+        var nameEl = document.getElementById('sa-pf-name');
+        var codeEl = document.getElementById('sa-pf-code');
+        var townEl = document.getElementById('sa-pf-town');
+        var phoneEl = document.getElementById('sa-pf-phone');
+        var rateEl = document.getElementById('sa-pf-rate');
+        var monthsEl = document.getElementById('sa-pf-months');
+        var notesEl = document.getElementById('sa-pf-notes');
+        if (!overlay) return;
+
+        var isEdit = !!(existingPartner && existingPartner.code);
+        if (modeEl) modeEl.value = isEdit ? 'edit' : 'create';
+        if (titleEl) titleEl.textContent = isEdit ? ('Edit Partner — ' + existingPartner.code) : 'Add Channel Partner';
+
+        if (busEl) busEl.value = isEdit ? (existingPartner.business_name || '') : '';
+        if (nameEl) nameEl.value = isEdit ? (existingPartner.partner_name || '') : '';
+        if (codeEl) {
+            codeEl.value = isEdit ? existingPartner.code : '';
+            codeEl.disabled = isEdit;
+            codeEl.dataset.manualEdit = isEdit ? 'true' : '';
+        }
+        if (townEl) townEl.value = isEdit ? (existingPartner.town || '') : '';
+        if (phoneEl) phoneEl.value = isEdit ? (existingPartner.phone || '') : '';
+        if (rateEl) rateEl.value = isEdit && existingPartner.commission_rate !== undefined ? String(existingPartner.commission_rate) : '40';
+        if (monthsEl) monthsEl.value = (isEdit && existingPartner.commission_months) ? String(existingPartner.commission_months) : '';
+        if (notesEl) notesEl.value = isEdit ? (existingPartner.notes || '') : '';
+
+        overlay.classList.add('active');
+    }
+
+    async function savePartnerFromModal() {
+        var modeEl = document.getElementById('sa-partner-edit-mode');
+        var isEdit = modeEl && modeEl.value === 'edit';
+        var businessName = (document.getElementById('sa-pf-business').value || '').trim();
+        var partnerName = (document.getElementById('sa-pf-name').value || '').trim();
+        var code = (document.getElementById('sa-pf-code').value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        var town = (document.getElementById('sa-pf-town').value || '').trim();
+        var phone = (document.getElementById('sa-pf-phone').value || '').trim();
+        var rateVal = Number(document.getElementById('sa-pf-rate').value || 40);
+        var monthsRaw = (document.getElementById('sa-pf-months').value || '').trim();
+        var notes = (document.getElementById('sa-pf-notes').value || '').trim();
+
+        if (!businessName && !partnerName) {
+            showToast('Enter business name or contact person name.', 'error');
+            return;
+        }
+        if (!code || code.length < 3 || code.length > 12) {
+            showToast('Partner code must be 3–12 characters (A-Z, 0-9).', 'error');
+            return;
+        }
+
+        var token = await getSuperAdminIdToken();
+        try {
+            var res = await fetch('/api/referral-manager', {
+                method: 'POST',
+                headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { 'Authorization': 'Bearer ' + token } : {}),
+                body: JSON.stringify({
+                    action: isEdit ? 'update_partner' : 'create',
+                    type: 'partner',
+                    code: code,
+                    business_name: businessName,
+                    partner_name: partnerName,
+                    town: town,
+                    phone: phone,
+                    commission_rate: isNaN(rateVal) ? 40 : rateVal,
+                    commission_months: monthsRaw ? parseInt(monthsRaw, 10) : null,
+                    notes: notes
+                })
+            });
+            var data = await res.json().catch(function () { return {}; });
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || 'Failed to save partner');
+            }
+            showToast('Partner ' + code + (isEdit ? ' updated!' : ' created!'), 'success');
+            var overlay = document.getElementById('sa-partner-modal-overlay');
+            if (overlay) overlay.classList.remove('active');
+            renderPartnersTab();
+            if (currentPartnerDrawerCode === code) renderPartnerDrawerBody(code);
+        } catch (err) {
+            showToast(err.message || 'Partner save failed.', 'error');
+        }
+    }
+
+    async function togglePartnerActive(code, nextActive) {
+        if (!code) return;
+        var token = await getSuperAdminIdToken();
+        try {
+            var res = await fetch('/api/referral-manager', {
+                method: 'POST',
+                headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { 'Authorization': 'Bearer ' + token } : {}),
+                body: JSON.stringify({ action: 'toggle', code: code, active: !!nextActive })
+            });
+            var data = await res.json().catch(function () { return {}; });
+            if (!res.ok || !data.success) throw new Error(data.error || 'Toggle failed');
+            showToast('Partner ' + code + ' ' + (nextActive ? 'enabled' : 'disabled') + '.', 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to update partner status.', 'error');
+        }
+    }
+
+    function buildPartnerQrCanvas(canvas, regUrl, businessName, partnerName, code, moduleScale) {
+        if (!canvas || typeof window.qrcode !== 'function') return;
+        var qr = window.qrcode(0, 'M');
+        qr.addData(regUrl);
+        qr.make();
+        var count = qr.getModuleCount();
+        var cell = moduleScale || 6;
+        var margin = 16;
+        var labelHeight = 56;
+        var qrSize = count * cell;
+        canvas.width = qrSize + margin * 2;
+        canvas.height = qrSize + margin * 2 + labelHeight;
+
+        var ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.fillStyle = '#0f172a';
+        for (var r = 0; r < count; r++) {
+            for (var c = 0; c < count; c++) {
+                if (qr.isDark(r, c)) {
+                    ctx.fillRect(margin + c * cell, margin + r * cell, cell, cell);
+                }
+            }
+        }
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 16px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        var titleTxt = String(businessName || partnerName || code).slice(0, 32);
+        ctx.fillText(titleTxt, canvas.width / 2, qrSize + margin + 24);
+        ctx.fillStyle = '#2563eb';
+        ctx.font = 'bold 14px monospace';
+        ctx.fillText('CODE: ' + code, canvas.width / 2, qrSize + margin + 45);
+    }
+
+    function closePartnerDrawer() {
+        var overlay = document.getElementById('sa-partner-drawer-overlay');
+        if (overlay) overlay.classList.remove('active');
+        currentPartnerDrawerCode = null;
+    }
+
+    function openPartnerDrawer(code) {
+        var cleanCode = String(code || '').trim().toUpperCase();
+        var overlay = document.getElementById('sa-partner-drawer-overlay');
+        if (!overlay || !cleanCode) return;
+        currentPartnerDrawerCode = cleanCode;
+        renderPartnerDrawerBody(cleanCode);
+        overlay.classList.add('active');
+    }
+
+    function renderPartnerDrawerBody(code) {
+        var bodyEl = document.getElementById('sa-pdrawer-body');
+        var titleEl = document.getElementById('sa-pdrawer-title');
+        var subEl = document.getElementById('sa-pdrawer-subtitle');
+        var pillEl = document.getElementById('sa-pdrawer-status-pill');
+        var p = window.saPartnersCache && window.saPartnersCache.byCode && window.saPartnersCache.byCode[code];
+        if (!bodyEl || !p) return;
+
+        var isAct = p.active !== false;
+        if (titleEl) titleEl.textContent = p.business_name || p.partner_name || code;
+        if (pillEl) {
+            pillEl.className = 'sa-badge ' + (isAct ? 'sa-badge-active' : 'sa-badge-paused');
+            pillEl.textContent = isAct ? 'Active' : 'Inactive';
+        }
+        if (subEl) {
+            var rateTxt = (p.commission_rate !== undefined && p.commission_rate !== null ? p.commission_rate : 40) + '%';
+            var winTxt = p.commission_months ? (p.commission_months + ' months') : 'Lifetime (as long as school pays)';
+            subEl.textContent = code + (p.partner_name ? (' • ' + p.partner_name) : '') + (p.town ? (' • ' + p.town) : '') + (p.phone ? (' • ' + p.phone) : '') + ' • ' + rateTxt + ' (' + winTxt + ')';
+        }
+
+        var regUrl = 'https://www.ctrlshifts.in/register.html?ref=' + encodeURIComponent(code);
+        var demoUrl = 'https://www.ctrlshifts.in/?ref=' + encodeURIComponent(code) + '#demo';
+        var stats = computeAllPartnerStats().byCode[code] || {};
+
+        var refLeads = (leadsCache || []).filter(function (l) {
+            return l && l.ref_code && String(l.ref_code).trim().toUpperCase() === code;
+        });
+        var data = loadData();
+        var seenT = {};
+        var refSchools = [];
+        (data.schools || []).forEach(function (s) {
+            if (!s || s.archived === true || s.is_test === true) return;
+            var tid = s.school_id || s.doc_id;
+            if (!tid || seenT[tid]) return;
+            var sub = getSchoolSubscription(s);
+            if (getEffectiveSchoolPartnerCode(s, sub) === code) {
+                seenT[tid] = true;
+                refSchools.push({ school: s, sub: sub, stageObj: getEffectiveStageObj(s) });
+            }
+        });
+        var ledgerRows = ((window.saCommissionsCache && window.saCommissionsCache.list) || []).filter(function (c) {
+            return c && String(c.partner_code || '').toUpperCase() === code;
+        });
+
+        var leadsHtml = refLeads.length === 0
+            ? '<div style="font-size:12px;opacity:0.65;padding:8px 0;">No demo leads referred yet.</div>'
+            : refLeads.map(function (l) {
+                return '<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 8px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12px;">' +
+                    '<div><strong>' + escapeHTML(l.schoolName || 'Lead') + '</strong> &bull; ' + escapeHTML(l.ownerName || '') + ' (' + escapeHTML(l.phone || '') + ')</div>' +
+                    '<span class="sa-feature-pill">' + escapeHTML(l.status || 'new') + '</span>' +
+                '</div>';
+            }).join('');
+
+        var schoolsHtml = refSchools.length === 0
+            ? '<div style="font-size:12px;opacity:0.65;padding:8px 0;">No referred schools yet.</div>'
+            : refSchools.map(function (entry) {
+                return '<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 8px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12px;">' +
+                    '<div><strong>' + escapeHTML(entry.school.school_name || entry.school.school_id) + '</strong> <span style="opacity:0.65;">(' + escapeHTML(entry.school.subdomain || '') + '.ctrlshifts.in)</span></div>' +
+                    '<span class="sa-stage-pill" style="color:' + escapeAttr(entry.stageObj.color) + ';background:rgba(255,255,255,0.04);">' + escapeHTML(entry.stageObj.label) + '</span>' +
+                '</div>';
+            }).join('');
+
+        var ledgerHtml = ledgerRows.length === 0
+            ? '<tr><td colspan="6" style="text-align:center;padding:16px;opacity:0.65;">No subscription commission entries yet.</td></tr>'
+            : ledgerRows.map(function (cm) {
+                var cid = escapeAttr(cm.id);
+                var statusHtml = '';
+                if (cm.status === 'paid' && cm.needs_recovery) {
+                    statusHtml = '<span class="sa-badge sa-badge-active" style="font-size:10px;">Paid</span> <span class="sa-recovery-badge">Needs recovery (payment voided)</span>';
+                } else if (cm.status === 'paid') {
+                    statusHtml = '<span class="sa-badge sa-badge-active" style="font-size:10px;">Paid</span><div style="font-size:10.5px;opacity:0.75;">' + escapeHTML(cm.paid_at || '') + (cm.paid_reference ? (' &bull; ' + escapeHTML(cm.paid_reference)) : '') + '</div>';
+                } else if (cm.status === 'void') {
+                    statusHtml = '<span class="sa-voided-badge">Void' + (cm.void_reason ? (': ' + escapeHTML(cm.void_reason)) : '') + '</span>';
+                } else {
+                    statusHtml = '<span class="sa-badge sa-badge-basic" style="color:#fbbf24;border-color:rgba(245,158,11,0.4);">Pending</span>';
+                }
+                return '<tr>' +
+                    '<td>' + escapeHTML(cm.payment_date || '—') + '</td>' +
+                    '<td><strong>' + escapeHTML(cm.school_name || cm.tenantId) + '</strong></td>' +
+                    '<td>&#8377;' + Number(cm.payment_amount || 0).toLocaleString('en-IN') + '<div style="font-size:10.5px;opacity:0.65;">' + Number(cm.rate || 40) + '%</div></td>' +
+                    '<td><strong style="color:#34d399;">&#8377;' + Number(cm.commission_amount || 0).toLocaleString('en-IN') + '</strong></td>' +
+                    '<td>' + statusHtml + '</td>' +
+                    '<td>' + (cm.status === 'pending'
+                        ? '<button type="button" class="sa-btn sa-btn-primary sa-btn-xs sa-btn-mark-comm-paid" data-comm-id="' + cid + '">Mark paid</button>' +
+                          '<div class="sa-mark-paid-form" id="sa-comm-pay-form-' + cid + '" style="display:none;margin-top:6px;gap:4px;flex-direction:column;">' +
+                              '<input type="date" id="sa-comm-paid-date-' + cid + '" value="' + escapeAttr(window.SaSalesUtils ? window.SaSalesUtils.getIstDateString() : new Date().toISOString().slice(0, 10)) + '" style="padding:4px 6px;border-radius:6px;background:rgba(15,23,42,0.8);border:1px solid rgba(255,255,255,0.16);color:#fff;font-size:11px;">' +
+                              '<input type="text" id="sa-comm-paid-ref-' + cid + '" placeholder="Paid via UPI on 12 Dec" style="padding:4px 6px;border-radius:6px;background:rgba(15,23,42,0.8);border:1px solid rgba(255,255,255,0.16);color:#fff;font-size:11px;">' +
+                              '<div style="display:flex;gap:4px;">' +
+                                  '<button type="button" class="sa-btn sa-btn-primary sa-btn-xs sa-btn-confirm-comm-paid" data-comm-id="' + cid + '">Save</button>' +
+                                  '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-btn-cancel-comm-paid" data-comm-id="' + cid + '">Cancel</button>' +
+                              '</div>' +
+                          '</div>'
+                        : '—') +
+                    '</td>' +
+                '</tr>';
+            }).join('');
+
+        bodyEl.innerHTML = '' +
+            '<div style="display:grid;grid-template-columns:190px 1fr;gap:16px;align-items:start;padding:14px;border-radius:12px;border:1px solid rgba(168,85,247,0.3);background:rgba(168,85,247,0.06);">' +
+                '<div style="display:flex;flex-direction:column;align-items:center;gap:8px;">' +
+                    '<canvas id="sa-partner-qr-canvas" style="border-radius:8px;max-width:180px;height:auto;border:1px solid rgba(255,255,255,0.12);"></canvas>' +
+                    '<button type="button" class="sa-btn sa-btn-primary sa-btn-xs" id="sa-partner-download-qr" style="width:100%;">Download QR (PNG)</button>' +
+                '</div>' +
+                '<div style="display:flex;flex-direction:column;gap:10px;">' +
+                    '<div>' +
+                        '<div style="font-size:11px;opacity:0.7;margin-bottom:3px;">Register Link</div>' +
+                        '<div style="display:flex;gap:6px;align-items:center;">' +
+                            '<input type="text" readonly value="' + escapeAttr(regUrl) + '" style="flex:1;padding:6px 8px;border-radius:6px;background:rgba(15,23,42,0.8);border:1px solid rgba(255,255,255,0.12);color:#e2e8f0;font-size:11.5px;">' +
+                            '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-copy-partner-url" data-copy-text="' + escapeAttr(regUrl) + '">Copy</button>' +
+                        '</div>' +
+                    '</div>' +
+                    '<div>' +
+                        '<div style="font-size:11px;opacity:0.7;margin-bottom:3px;">Demo Form Link</div>' +
+                        '<div style="display:flex;gap:6px;align-items:center;">' +
+                            '<input type="text" readonly value="' + escapeAttr(demoUrl) + '" style="flex:1;padding:6px 8px;border-radius:6px;background:rgba(15,23,42,0.8);border:1px solid rgba(255,255,255,0.12);color:#e2e8f0;font-size:11.5px;">' +
+                            '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-copy-partner-url" data-copy-text="' + escapeAttr(demoUrl) + '">Copy</button>' +
+                        '</div>' +
+                    '</div>' +
+                    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">' +
+                        '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs" id="sa-partner-copy-statement" style="background:rgba(16,185,129,0.16);color:#34d399;border-color:rgba(16,185,129,0.35);">Copy WhatsApp Statement</button>' +
+                        '<span style="font-size:12px;align-self:center;">Pending: <strong style="color:#fbbf24;">&#8377;' + Number(stats.pendingAmount || 0).toLocaleString('en-IN') + '</strong> &bull; Paid: <strong style="color:#34d399;">&#8377;' + Number(stats.paidAmount || 0).toLocaleString('en-IN') + '</strong></span>' +
+                    '</div>' +
+                '</div>' +
+            '</div>' +
+            '<div><div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">Referred Leads (' + refLeads.length + ')</div><div style="border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:4px 8px;">' + leadsHtml + '</div></div>' +
+            '<div><div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">Referred Schools (' + refSchools.length + ')</div><div style="border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:4px 8px;">' + schoolsHtml + '</div></div>' +
+            '<div><div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">Commission Ledger (' + ledgerRows.length + ')</div>' +
+                '<div class="sa-table-card" style="overflow-x:auto;"><table class="sa-table" style="font-size:12px;"><thead><tr><th>Date</th><th>School</th><th>Base</th><th>Commission</th><th>Status</th><th>Payout</th></tr></thead><tbody>' + ledgerHtml + '</tbody></table></div>' +
+            '</div>';
+
+        var qrCanvas = document.getElementById('sa-partner-qr-canvas');
+        buildPartnerQrCanvas(qrCanvas, regUrl, p.business_name, p.partner_name, code, 4);
+
+        var dlBtn = document.getElementById('sa-partner-download-qr');
+        if (dlBtn) {
+            dlBtn.onclick = function () {
+                var hiCanvas = document.createElement('canvas');
+                buildPartnerQrCanvas(hiCanvas, regUrl, p.business_name, p.partner_name, code, 10);
+                var a = document.createElement('a');
+                a.href = hiCanvas.toDataURL('image/png');
+                a.download = 'pitthu-qr-' + code + '.png';
+                a.click();
+            };
+        }
+
+        bodyEl.querySelectorAll('.sa-copy-partner-url').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var txt = btn.getAttribute('data-copy-text') || '';
+                if (txt && navigator.clipboard) navigator.clipboard.writeText(txt).then(function () { showToast('Link copied.', 'success'); }).catch(function () {});
+            });
+        });
+
+        var stmtBtn = document.getElementById('sa-partner-copy-statement');
+        if (stmtBtn) {
+            stmtBtn.onclick = function () {
+                var txt = window.SaSalesUtils
+                    ? window.SaSalesUtils.buildPartnerWhatsAppStatement(p, stats, ledgerRows)
+                    : (code + ' Statement');
+                if (navigator.clipboard) {
+                    navigator.clipboard.writeText(txt).then(function () { showToast('WhatsApp statement copied.', 'success'); }).catch(function () {});
+                }
+            };
+        }
+
+        bodyEl.querySelectorAll('.sa-btn-mark-comm-paid').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var cid = btn.getAttribute('data-comm-id');
+                var form = document.getElementById('sa-comm-pay-form-' + cid);
+                if (form) form.style.display = 'flex';
+            });
+        });
+        bodyEl.querySelectorAll('.sa-btn-cancel-comm-paid').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var cid = btn.getAttribute('data-comm-id');
+                var form = document.getElementById('sa-comm-pay-form-' + cid);
+                if (form) form.style.display = 'none';
+            });
+        });
+        bodyEl.querySelectorAll('.sa-btn-confirm-comm-paid').forEach(function (btn) {
+            btn.addEventListener('click', async function () {
+                var cid = btn.getAttribute('data-comm-id');
+                var dtEl = document.getElementById('sa-comm-paid-date-' + cid);
+                var rfEl = document.getElementById('sa-comm-paid-ref-' + cid);
+                var pRef = rfEl ? rfEl.value.trim() : '';
+                var pDt = dtEl ? dtEl.value : '';
+                if (!pRef) {
+                    showToast('Enter payout reference (e.g. Paid via UPI on 12 Dec).', 'error');
+                    if (rfEl) rfEl.focus();
+                    return;
+                }
+                await setDoc(doc(db, 'sa_commissions', cid), {
+                    status: 'paid',
+                    paid_at: pDt || new Date().toISOString().slice(0, 10),
+                    paid_reference: pRef
+                }, { merge: true });
+                showToast('Commission marked paid.', 'success');
+            });
+        });
     }
 
     /** Render the Archived Schools table in tab-archived. */
@@ -4464,6 +5241,8 @@ window.saAuth = auth;
                     renderDashboard();
                 } else if (targetTab === 'leads') {
                     renderLeadsTab();
+                } else if (targetTab === 'partners') {
+                    renderPartnersTab();
                 } else if (targetTab === 'archived') {
                     renderArchivedSchools();
                 } else if (targetTab === 'billing') {
@@ -4724,6 +5503,7 @@ window.saAuth = auth;
             await ensureDataLoaded();
             initLeadsListener();
             initSubscriptionsListener();
+            initPartnersAndCommissionsListeners();
             renderDashboard();
             fetchPulseData(false);
         } else {
@@ -4810,6 +5590,68 @@ window.saAuth = auth;
                 renderLeadsTab(this.value);
             });
         }
+
+        // Partners Tab, Modal & Drawer events
+        var btnNewPartner = document.getElementById('sa-btn-new-partner');
+        if (btnNewPartner) {
+            btnNewPartner.addEventListener('click', function () { openPartnerModal(null); });
+        }
+        var partnerSearchInput = document.getElementById('sa-partners-search');
+        if (partnerSearchInput) {
+            partnerSearchInput.addEventListener('input', function () { renderPartnersTab(this.value); });
+        }
+        var partnerModalOverlay = document.getElementById('sa-partner-modal-overlay');
+        var partnerModalClose = document.getElementById('sa-partner-modal-close');
+        var partnerModalCancel = document.getElementById('sa-partner-modal-cancel');
+        var partnerModalSave = document.getElementById('sa-partner-modal-save');
+        var pfBusinessEl = document.getElementById('sa-pf-business');
+        var pfCodeEl = document.getElementById('sa-pf-code');
+        if (pfBusinessEl && pfCodeEl) {
+            pfBusinessEl.addEventListener('input', function () {
+                if (pfCodeEl.disabled || pfCodeEl.dataset.manualEdit === 'true') return;
+                var existingCodes = ((window.saPartnersCache && window.saPartnersCache.allCodes) || []).map(function (x) { return x.code || x.id; });
+                pfCodeEl.value = window.SaSalesUtils
+                    ? window.SaSalesUtils.suggestPartnerCode(pfBusinessEl.value, existingCodes)
+                    : '';
+            });
+            pfCodeEl.addEventListener('input', function () {
+                pfCodeEl.dataset.manualEdit = pfCodeEl.value.trim() ? 'true' : '';
+            });
+        }
+        if (partnerModalClose) partnerModalClose.onclick = function () { if (partnerModalOverlay) partnerModalOverlay.classList.remove('active'); };
+        if (partnerModalCancel) partnerModalCancel.onclick = function () { if (partnerModalOverlay) partnerModalOverlay.classList.remove('active'); };
+        if (partnerModalOverlay) {
+            partnerModalOverlay.onclick = function (e) { if (e.target === partnerModalOverlay) partnerModalOverlay.classList.remove('active'); };
+        }
+        if (partnerModalSave) partnerModalSave.addEventListener('click', savePartnerFromModal);
+
+        var pDrawerOverlay = document.getElementById('sa-partner-drawer-overlay');
+        var pDrawerClose = document.getElementById('sa-pdrawer-close');
+        var pDrawerEdit = document.getElementById('sa-pdrawer-edit-btn');
+        if (pDrawerClose) pDrawerClose.addEventListener('click', closePartnerDrawer);
+        if (pDrawerOverlay) pDrawerOverlay.addEventListener('click', function (e) { if (e.target === pDrawerOverlay) closePartnerDrawer(); });
+        if (pDrawerEdit) {
+            pDrawerEdit.addEventListener('click', function () {
+                if (currentPartnerDrawerCode && window.saPartnersCache && window.saPartnersCache.byCode[currentPartnerDrawerCode]) {
+                    openPartnerModal(window.saPartnersCache.byCode[currentPartnerDrawerCode]);
+                }
+            });
+        }
+
+        // Global delegation for partner badges and Commission Pending card
+        document.addEventListener('click', function (e) {
+            var pBadge = e.target.closest('.sa-partner-badge[data-partner-code]');
+            if (pBadge) {
+                e.stopPropagation();
+                openPartnerDrawer(pBadge.getAttribute('data-partner-code'));
+                return;
+            }
+            var commCard = e.target.closest('#sa-rev-comm-pending-card');
+            if (commCard) {
+                var pNav = document.querySelector('.sa-nav-item[data-tab="partners"]');
+                if (pNav) pNav.click();
+            }
+        });
 
         // Modal save
         modalSave.addEventListener('click', function () {
