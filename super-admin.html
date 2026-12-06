@@ -951,6 +951,204 @@
       background: rgba(0, 0, 0, 0.08);
     }
 
+    /* ---- v95 SCHOOL PULSE ---- */
+    .sa-pulse-notice {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+      border-radius: 10px;
+      background: rgba(59, 130, 246, 0.08);
+      border: 1px solid rgba(59, 130, 246, 0.22);
+      color: #93c5fd;
+      font-size: 12.5px;
+      line-height: 1.45;
+    }
+    .sa-light-theme .sa-pulse-notice {
+      background: #eff6ff;
+      border-color: #bfdbfe;
+      color: #1e40af;
+    }
+    .sa-duplicates-banner {
+      display: none;
+      margin-bottom: 16px;
+      padding: 12px 16px;
+      border-radius: 10px;
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      color: #fde68a;
+      font-size: 13px;
+    }
+    .sa-duplicates-banner.visible { display: block; }
+    .sa-light-theme .sa-duplicates-banner {
+      background: #fffbeb;
+      border-color: #fde68a;
+      color: #92400e;
+    }
+    .sa-call-today-panel {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 14px;
+      padding: 16px 18px;
+      margin-bottom: 22px;
+    }
+    .sa-light-theme .sa-call-today-panel {
+      background: #ffffff;
+      border-color: rgba(0, 0, 0, 0.09);
+    }
+    .sa-call-today-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .sa-call-today-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      gap: 12px;
+    }
+    .sa-call-card {
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .sa-light-theme .sa-call-card {
+      background: #f8fafc;
+      border-color: rgba(15, 23, 42, 0.1);
+    }
+    .sa-health-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .sa-health-active { background: rgba(16, 185, 129, 0.14); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.28); }
+    .sa-health-slowing { background: rgba(234, 179, 8, 0.14); color: #facc15; border: 1px solid rgba(234, 179, 8, 0.28); }
+    .sa-health-at_risk { background: rgba(249, 115, 22, 0.16); color: #fb923c; border: 1px solid rgba(249, 115, 22, 0.32); }
+    .sa-health-dormant { background: rgba(239, 68, 68, 0.14); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.28); }
+    .sa-health-test { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.28); }
+    .sa-light-theme .sa-health-active { color: #047857; }
+    .sa-light-theme .sa-health-slowing { color: #a16207; }
+    .sa-light-theme .sa-health-at_risk { color: #c2410c; }
+    .sa-light-theme .sa-health-dormant { color: #b91c1c; }
+    .sa-light-theme .sa-health-test { color: #475569; }
+
+    .sa-sortable-th {
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+    }
+    .sa-sortable-th:hover { color: #60a5fa; }
+    .sa-sort-arrow { font-size: 11px; margin-left: 3px; opacity: 0.7; }
+    .sa-toggle-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.04);
+      font-size: 12.5px;
+      color: rgba(255, 255, 255, 0.85);
+      cursor: pointer;
+    }
+    .sa-light-theme .sa-toggle-chip {
+      border-color: rgba(0, 0, 0, 0.14);
+      background: #fff;
+      color: #1e293b;
+    }
+    .sa-phone-selectable {
+      font-family: monospace;
+      font-size: 12.5px;
+      user-select: all;
+      background: rgba(255,255,255,0.06);
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+    .sa-light-theme .sa-phone-selectable {
+      background: #e2e8f0;
+      color: #0f172a;
+    }
+    .sa-metric-card.active-filter {
+      outline: 2px solid #60a5fa;
+      background: rgba(59, 130, 246, 0.12);
+    }
+
+    /* Slide-over Read-only Drilldown Drawer */
+    .sa-drawer-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.65);
+      backdrop-filter: blur(4px);
+      z-index: 1200;
+      display: none;
+      justify-content: flex-end;
+    }
+    .sa-drawer-overlay.active { display: flex; }
+    .sa-pulse-drawer {
+      width: min(600px, 96vw);
+      height: 100vh;
+      background: #111827;
+      color: #f8fafc;
+      border-left: 1px solid rgba(255, 255, 255, 0.1);
+      display: flex;
+      flex-direction: column;
+      box-shadow: -12px 0 36px rgba(0, 0, 0, 0.45);
+    }
+    .sa-light-theme .sa-pulse-drawer {
+      background: #ffffff;
+      color: #0f172a;
+      border-left-color: rgba(0, 0, 0, 0.1);
+    }
+    .sa-drawer-header {
+      padding: 18px 22px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .sa-light-theme .sa-drawer-header { border-bottom-color: rgba(0, 0, 0, 0.08); }
+    .sa-drawer-body {
+      padding: 20px 22px;
+      overflow-y: auto;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .sa-strip-grid {
+      display: grid;
+      grid-template-columns: repeat(30, minmax(0, 1fr));
+      gap: 3px;
+      align-items: end;
+      height: 54px;
+      padding: 8px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+    }
+    .sa-light-theme .sa-strip-grid {
+      background: #f8fafc;
+      border-color: rgba(0, 0, 0, 0.08);
+    }
+    .sa-strip-bar {
+      width: 100%;
+      border-radius: 2px;
+      min-height: 4px;
+    }
+
 </style>
 
   <!-- Structured Data JSON-LD Schemas -->
@@ -1098,11 +1296,42 @@
       <main class="sa-main">
         <!-- Dashboard Overview Tab -->
         <div id="tab-dashboard" class="sa-tab-page active">
-          <div class="sa-section-title">
-            <span class="material-icons-round">dashboard</span>
-            Dashboard Overview
+          <div class="sa-section-title" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+            <span style="display:inline-flex; align-items:center; gap:8px;">
+              <span class="material-icons-round">dashboard</span>
+              School Pulse Overview
+            </span>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <label class="sa-toggle-chip">
+                <input type="checkbox" id="sa-toggle-show-test">
+                Show test schools
+              </label>
+              <button class="sa-btn sa-btn-secondary sa-btn-sm" id="sa-btn-refresh-pulse" type="button">
+                <span class="material-icons-round" style="font-size:15px;">refresh</span>
+                Refresh pulse
+              </button>
+            </div>
           </div>
+
+          <div class="sa-pulse-notice">
+            <span class="material-icons-round" style="font-size:18px; flex-shrink:0;">info</span>
+            <span>Daily login tracking launched in <strong>v95</strong>. Until schools log in after v95, status reflects recent fees, attendance, and exam activity.</span>
+          </div>
+
           <div class="sa-metrics-grid" id="sa-metrics-grid"></div>
+
+          <div id="sa-duplicates-banner" class="sa-duplicates-banner"></div>
+
+          <div class="sa-call-today-panel" id="sa-call-today-panel">
+            <div class="sa-call-today-header">
+              <div style="font-size:14px; font-weight:700; display:flex; align-items:center; gap:8px;">
+                <span class="material-icons-round" style="color:#fb923c; font-size:19px;">phone_in_talk</span>
+                Call Today (Slowing &amp; At-risk Schools)
+              </div>
+              <span id="sa-call-today-count" style="font-size:12px; color:rgba(255,255,255,0.55);">Loading pulse...</span>
+            </div>
+            <div id="sa-call-today-list" class="sa-call-today-list"></div>
+          </div>
 
           <div class="sa-action-bar">
             <div class="sa-section-title" style="margin-bottom:0;">
@@ -1125,10 +1354,13 @@
             <table class="sa-table">
               <thead>
                 <tr>
-                  <th>School Info</th>
-                  <th>Plan & Storage</th>
-                  <th>Status</th>
-                  <th>Modules</th>
+                  <th class="sa-sortable-th" data-sort="school_name">School Info<span class="sa-sort-arrow"></span></th>
+                  <th class="sa-sortable-th" data-sort="health">Health<span class="sa-sort-arrow"></span></th>
+                  <th class="sa-sortable-th" data-sort="lastActivity">Last activity<span class="sa-sort-arrow"></span></th>
+                  <th class="sa-sortable-th" data-sort="logins7d">Logins (7d)<span class="sa-sort-arrow"></span></th>
+                  <th class="sa-sortable-th" data-sort="fees30dAmount">Fees (30d &#8377;)<span class="sa-sort-arrow"></span></th>
+                  <th class="sa-sortable-th" data-sort="studentsCount">Students<span class="sa-sort-arrow"></span></th>
+                  <th class="sa-sortable-th" data-sort="storageKB">Plan &amp; Storage<span class="sa-sort-arrow"></span></th>
                   <th>Actions</th>
                 </tr>
               </thead>
@@ -1964,10 +2196,10 @@
 
   <!-- ==================== SCRIPTS ==================== -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/bcryptjs/2.4.3/bcrypt.min.js"></script>
-  <script src="js/auth-utils.js?v=v94"></script>
+  <script src="js/auth-utils.js?v=v95"></script>
   <script type="module" src="https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js"></script>
   <script type="module" src="https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js"></script>
-  <script type="module" src="js/super-admin.js?v=v94"></script>
+  <script type="module" src="js/super-admin.js?v=v95"></script>
 
   <!-- Modal: Registration Detail -->
   <div class="sa-modal-backdrop" id="sa-modal-reg-detail">
@@ -2077,6 +2309,28 @@
       </div>
       <div class="sa-modal-footer">
         <button class="sa-btn sa-btn-secondary sa-btn-sm" id="sa-emp-report-dismiss">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Slide-Over Read-Only School Pulse Drawer -->
+  <div id="sa-pulse-drawer-overlay" class="sa-drawer-overlay">
+    <div class="sa-pulse-drawer" id="sa-pulse-drawer">
+      <div class="sa-drawer-header">
+        <div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h3 id="sa-drawer-school-name" style="margin:0; font-size:18px; font-weight:700;">School Pulse</h3>
+            <span id="sa-drawer-health-pill" class="sa-health-pill sa-health-dormant">Loading</span>
+          </div>
+          <div id="sa-drawer-subtitle" style="font-size:12px; color:rgba(148,163,184,0.9); margin-top:4px;"></div>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <button class="sa-btn sa-btn-secondary sa-btn-xs" id="sa-drawer-open-profile" type="button">Profile &amp; Audit</button>
+          <button class="sa-modal-close" id="sa-drawer-close" type="button"><span class="material-icons-round">close</span></button>
+        </div>
+      </div>
+      <div class="sa-drawer-body" id="sa-drawer-body">
+        <div style="text-align:center; padding:40px; color:rgba(148,163,184,0.8);">Loading school pulse...</div>
       </div>
     </div>
   </div>

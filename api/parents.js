@@ -536,6 +536,70 @@ module.exports = async function handler(req, res) {
     });
   }
 
+  if (action === 'track-usage') {
+    const authHeader = req.headers && req.headers.authorization;
+    const idToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.substring(7) : (req.body && req.body.idToken);
+    if (!idToken) {
+      return res.status(401).json({ error: 'Authentication token required.' });
+    }
+    let decoded;
+    try {
+      decoded = await adminSdk.auth().verifyIdToken(idToken);
+    } catch (tokErr) {
+      if (isMock && idToken.startsWith('mock_id_token_')) {
+        const parts = idToken.split(':');
+        const emailCandidate = parts[1] || '';
+        decoded = {
+          uid: 'parent_' + hashString(emailCandidate).slice(0, 24),
+          email: emailCandidate,
+          role: 'parent'
+        };
+      } else {
+        return res.status(401).json({ error: 'Invalid or expired session.' });
+      }
+    }
+    if (!decoded.uid || !decoded.uid.startsWith('parent_')) {
+      return res.status(403).json({ error: 'Forbidden: Caller is not a parent account.' });
+    }
+    let parentEmail = decoded.email || '';
+    if (!parentEmail) {
+      try {
+        const uRec = await adminSdk.auth().getUser(decoded.uid);
+        parentEmail = uRec.email || '';
+      } catch (_) {}
+    }
+    if (!parentEmail && isEmulator && req.headers['x-parent-email']) {
+      const candidate = normalizeEmail(req.headers['x-parent-email']);
+      if ('parent_' + hashString(candidate).slice(0, 24) === decoded.uid) {
+        parentEmail = candidate;
+      }
+    }
+    if (!parentEmail) {
+      return res.status(200).json({ success: true, tracked: false });
+    }
+    try {
+      const emailNorm = normalizeEmail(parentEmail);
+      const linked = await findActiveLinkedStudents(db, emailNorm);
+      const allowedSchools = Array.from(new Set(linked.map(item => item.schoolId)));
+      const requestedSchoolId = req.body && req.body.schoolId ? String(req.body.schoolId).trim() : '';
+      const targetSchools = requestedSchoolId
+        ? (allowedSchools.includes(requestedSchoolId) ? [requestedSchoolId] : [])
+        : allowedSchools;
+      const istDate = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+      await Promise.all(targetSchools.map(sId =>
+        db.collection('tenant_data').doc(sId).collection('usage_daily').doc(istDate).set({
+          logins_parent: adminSdk.firestore.FieldValue.increment(1),
+          last_seen_at: adminSdk.firestore.FieldValue.serverTimestamp(),
+          last_seen_role: 'parent'
+        }, { merge: true })
+      ));
+      return res.status(200).json({ success: true, tracked: targetSchools.length > 0, count: targetSchools.length });
+    } catch (trackErr) {
+      console.warn('[api/parents] track-usage error:', trackErr && trackErr.message);
+      return res.status(200).json({ success: true, tracked: false });
+    }
+  }
+
   // ──────────────────────────────────────────────────────────────────────────
   // PHASE B2 ACTIONS: ACADEMIC MODULES
   // ──────────────────────────────────────────────────────────────────────────

@@ -184,10 +184,7 @@ window.saAuth = auth;
                 });
 
                 if (schoolsList.length === 0) {
-                    for (const s of defaultSchools) {
-                        await setDoc(doc(db, 'schools', s.school_id), s);
-                    }
-                    schoolsList = JSON.parse(JSON.stringify(defaultSchools));
+                    schoolsList = [];
                 }
                 window.saCache.schools = schoolsList;
                 
@@ -209,8 +206,7 @@ window.saAuth = auth;
                 if (docSnap.exists()) {
                     window.saCache.recovery_trash = docSnap.data().trash || [];
                 } else {
-                    await setDoc(trashDocRef, { trash: defaultRecoveryTrash });
-                    window.saCache.recovery_trash = JSON.parse(JSON.stringify(defaultRecoveryTrash));
+                    window.saCache.recovery_trash = [];
                 }
 
                 if (loadedCount >= totalToLoad) {
@@ -230,8 +226,7 @@ window.saAuth = auth;
                 if (docSnap.exists()) {
                     window.saCache.support_tickets = docSnap.data().tickets || [];
                 } else {
-                    await setDoc(ticketsDocRef, { tickets: defaultSupportTickets });
-                    window.saCache.support_tickets = JSON.parse(JSON.stringify(defaultSupportTickets));
+                    window.saCache.support_tickets = [];
                 }
 
                 if (loadedCount >= totalToLoad) {
@@ -251,8 +246,7 @@ window.saAuth = auth;
                 if (docSnap.exists()) {
                     window.saCache.audit_logs = docSnap.data().logs || [];
                 } else {
-                    await setDoc(logsDocRef, { logs: defaultAuditLogs });
-                    window.saCache.audit_logs = JSON.parse(JSON.stringify(defaultAuditLogs));
+                    window.saCache.audit_logs = [];
                 }
 
                 if (loadedCount >= totalToLoad) {
@@ -270,11 +264,59 @@ window.saAuth = auth;
     // Expose globally so dashboard can call it
     window.ensureDataLoaded = ensureDataLoaded;
 
-    // ─── Filter State ───────────────────────────────────
+    // ─── Filter & Pulse State ───────────────────────────
     var state = {
         searchQuery: '',
-        statusFilter: 'all' // 'all', 'Active', 'Paused'
+        statusFilter: 'all', // kept for compatibility; healthFilter drives v95 pulse filtering
+        healthFilter: 'all', // 'all', 'active', 'slowing', 'at_risk', 'dormant'
+        showTestSchools: false,
+        sortBy: 'lastActivity',
+        sortDir: 'desc'
     };
+
+    window.saPulseCache = {
+        loaded: false,
+        loading: false,
+        error: null,
+        summary: null,
+        callToday: [],
+        duplicates: [],
+        bySchoolId: {},
+        generatedAt: null
+    };
+
+    var MOCK_SEED_IDS = {
+        schools: ['svm_bokaro_001', 'dav_ranchi_002', 'dps_dhanbad_003'],
+        recovery: ['rec_001', 'rec_002', 'rec_003'],
+        tickets: ['TKT-101', 'TKT-102', 'TKT-103'],
+        auditTimestamps: [
+            '2026-06-08 16:45', '2026-06-08 14:15', '2026-06-08 11:00',
+            '2026-06-07 12:10', '2026-06-06 09:30', '2026-06-05 14:22',
+            '2026-06-06 10:15', '2026-06-05 10:00'
+        ]
+    };
+
+    function filterMockRecoveryRecords(list) {
+        return (list || []).filter(function (item) {
+            return item && MOCK_SEED_IDS.recovery.indexOf(item.id) === -1;
+        });
+    }
+
+    function filterMockSupportTickets(list) {
+        return (list || []).filter(function (item) {
+            return item && MOCK_SEED_IDS.tickets.indexOf(item.ticket_id) === -1;
+        });
+    }
+
+    function filterMockAuditLogEntries(list) {
+        return (list || []).filter(function (item) {
+            if (!item) return false;
+            if (MOCK_SEED_IDS.schools.indexOf(item.school_id) !== -1 && MOCK_SEED_IDS.auditTimestamps.indexOf(item.timestamp) !== -1) {
+                return false;
+            }
+            return true;
+        });
+    }
 
     // Feature key → human-readable label map
     var FEATURE_LABELS = {
@@ -301,170 +343,260 @@ window.saAuth = auth;
         'notices', 'promotion', 'users', 'recovery'
     ];
 
-    // Mock seed data
-    var defaultSchools = [
-        {
-            school_id: 'svm_bokaro_001',
-            school_name: 'Shishu Vikash Mandir (Bokaro)',
-            tagline: 'Nurturing Young Minds',
-            phone: '+91 98765 43210',
-            email: 'bhanu.bharti@ctrlshifts.in',
-            address: '123 Education Lane, Bokaro Steel City, Jharkhand 827001',
-            subdomain: 'svm-bokaro',
-            plan: 'Premium',
-            status: 'Active',
-            storage_used: '1.2 GB',
-            renewal_date: '2026-12-31',
-            last_login: '2 hours ago',
-            logo_url: './school-logo-updated.jpg',
-            allowed_features: ['dashboard','students','teachers','attendance','fees','fee_ledger','print_receipt','timetable','exams','notices','promotion','users','recovery','help']
-        },
-        {
-            school_id: 'dav_ranchi_002',
-            school_name: 'DAV Public School (Ranchi)',
-            tagline: 'Excellence in Education',
-            phone: '+91 98765 11111',
-            email: 'admin@davranchi.edu.in',
-            address: '45 Knowledge Park, Ranchi, Jharkhand 834002',
-            subdomain: 'dav-ranchi',
-            plan: 'Pro',
-            status: 'Active',
-            storage_used: '850 MB',
-            renewal_date: '2026-09-15',
-            last_login: '5 days ago',
-            logo_url: '',
-            allowed_features: ['dashboard','students','teachers','attendance','fees','help']
-        },
-        {
-            school_id: 'dps_dhanbad_003',
-            school_name: 'DPS Dhanbad',
-            tagline: 'Shaping Tomorrow\'s Leaders',
-            phone: '+91 98765 22222',
-            email: 'admin@dpsdhanbad.edu.in',
-            address: '78 Academic Avenue, Dhanbad, Jharkhand 826001',
-            subdomain: 'dps-dhanbad',
-            plan: 'Basic',
-            status: 'Paused',
-            storage_used: '200 MB',
-            renewal_date: '2026-06-30',
-            last_login: 'Inactive for 15 days',
-            logo_url: '',
-            allowed_features: ['dashboard','students','attendance','help']
+    // Mock seeds removed in v95 — pulse & real sa_data collections drive all dashboard views
+    async function fetchPulseData(forceRefresh) {
+        if (window.saPulseCache.loading && !forceRefresh) return window.saPulseCache;
+        window.saPulseCache.loading = true;
+        window.saPulseCache.error = null;
+        try {
+            var token = await getSuperAdminIdToken();
+            var url = '/api/sa-pulse' + (forceRefresh ? '?refresh=1' : '');
+            var res = await fetch(url, {
+                headers: token ? { 'Authorization': 'Bearer ' + token } : {}
+            });
+            var data = await res.json().catch(function () { return {}; });
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || ('Failed to load pulse (' + res.status + ')'));
+            }
+            var map = {};
+            (data.schools || []).forEach(function (item) {
+                if (item && item.school_id) map[item.school_id] = item;
+            });
+            window.saPulseCache.bySchoolId = map;
+            window.saPulseCache.summary = data.summary || null;
+            window.saPulseCache.callToday = data.callToday || [];
+            window.saPulseCache.duplicates = data.duplicates || [];
+            window.saPulseCache.generatedAt = data.generatedAt || new Date().toISOString();
+            window.saPulseCache.loaded = true;
+            if (forceRefresh) {
+                showToast('School Pulse refreshed.', 'success');
+            }
+        } catch (err) {
+            window.saPulseCache.error = err.message || 'Pulse fetch error';
+            console.warn('[SA Pulse] fetchPulseData failed:', window.saPulseCache.error);
+            if (forceRefresh) {
+                showToast('Could not refresh pulse: ' + window.saPulseCache.error, 'error');
+            }
+        } finally {
+            window.saPulseCache.loading = false;
+            renderDashboard();
         }
-    ];
+        return window.saPulseCache;
+    }
 
-    var defaultRecoveryTrash = [
-        {
-            id: 'rec_001',
-            school_id: 'svm_bokaro_001',
-            school_name: 'Shishu Vikash Mandir (Bokaro)',
-            data_type: 'Student Profile (Rahul Kumar)',
-            deleted_by: 'Teacher - Pooja',
-            deleted_time: '2026-06-08 15:30'
-        },
-        {
-            id: 'rec_002',
-            school_id: 'dav_ranchi_002',
-            school_name: 'DAV Public School (Ranchi)',
-            data_type: 'Fee Receipt #1042',
-            deleted_by: 'Admin - Sanjay',
-            deleted_time: '2026-06-07 11:20'
-        },
-        {
-            id: 'rec_003',
-            school_id: 'dps_dhanbad_003',
-            school_name: 'DPS Dhanbad',
-            data_type: 'Attendance Record (Class X - B)',
-            deleted_by: 'Teacher - Anita',
-            deleted_time: '2026-06-06 09:15'
-        }
-    ];
+    function getSchoolPulse(school) {
+        if (!school || !school.school_id) return null;
+        return (window.saPulseCache.bySchoolId && window.saPulseCache.bySchoolId[school.school_id]) || null;
+    }
 
-    var defaultSupportTickets = [
-        {
-            ticket_id: 'TKT-101',
-            school_id: 'svm_bokaro_001',
-            school_name: 'Shishu Vikash Mandir (Bokaro)',
-            priority: 'High',
-            issue_description: 'UPI payment gateway failing during peak school fee collection hours.',
-            status: 'Open'
-        },
-        {
-            ticket_id: 'TKT-102',
-            school_id: 'dav_ranchi_002',
-            school_name: 'DAV Public School (Ranchi)',
-            priority: 'Medium',
-            issue_description: 'Teachers unable to export attendance reports to Excel/CSV format.',
-            status: 'Open'
-        },
-        {
-            ticket_id: 'TKT-103',
-            school_id: 'dps_dhanbad_003',
-            school_name: 'DPS Dhanbad',
-            priority: 'Low',
-            issue_description: 'Typographical error in student name field for grade promotion module.',
-            status: 'Closed'
-        }
-    ];
+    function getEffectiveHealth(school) {
+        if (school && school.is_test === true) return 'test';
+        var p = getSchoolPulse(school);
+        if (p && p.health) return p.health;
+        return 'dormant';
+    }
 
-    var defaultAuditLogs = [
-        {
-            school_id: 'svm_bokaro_001',
-            timestamp: '2026-06-08 16:45',
-            actor: 'Teacher - Pooja',
-            action: 'Deleted Student Profile (Rahul Kumar)',
-            type: 'delete'
-        },
-        {
-            school_id: 'svm_bokaro_001',
-            timestamp: '2026-06-08 14:15',
-            actor: 'Admin - Amit',
-            action: 'Added Student Profile (Priya Sharma)',
-            type: 'add'
-        },
-        {
-            school_id: 'svm_bokaro_001',
-            timestamp: '2026-06-08 11:00',
-            actor: 'Teacher - Pooja',
-            action: 'Updated Attendance Record for Class X',
-            type: 'update'
-        },
-        {
-            school_id: 'dav_ranchi_002',
-            timestamp: '2026-06-07 12:10',
-            actor: 'Admin - Sanjay',
-            action: 'Deleted Fee Receipt #1042',
-            type: 'delete'
-        },
-        {
-            school_id: 'dav_ranchi_002',
-            timestamp: '2026-06-06 09:30',
-            actor: 'Teacher - Ritu',
-            action: 'Added Exam Marks for Class XII',
-            type: 'add'
-        },
-        {
-            school_id: 'dav_ranchi_002',
-            timestamp: '2026-06-05 14:22',
-            actor: 'Admin - Sanjay',
-            action: 'Updated Plan details for Pro status',
-            type: 'update'
-        },
-        {
-            school_id: 'dps_dhanbad_003',
-            timestamp: '2026-06-06 10:15',
-            actor: 'Teacher - Anita',
-            action: 'Deleted Attendance Record (Class X - B)',
-            type: 'delete'
-        },
-        {
-            school_id: 'dps_dhanbad_003',
-            timestamp: '2026-06-05 10:00',
-            actor: 'Admin - Kiran',
-            action: 'Updated Notice Board announcements',
-            type: 'update'
+    function getHealthBadgeHtml(health) {
+        switch (health) {
+            case 'active':
+                return '<span class="sa-health-pill sa-health-active">&#x1F7E2; Active</span>';
+            case 'slowing':
+                return '<span class="sa-health-pill sa-health-slowing">&#x1F7E1; Slowing</span>';
+            case 'at_risk':
+                return '<span class="sa-health-pill sa-health-at_risk">&#x1F7E0; At-risk</span>';
+            case 'test':
+                return '<span class="sa-health-pill sa-health-test">&#x26AA; Test</span>';
+            default:
+                return '<span class="sa-health-pill sa-health-dormant">&#x1F534; Dormant</span>';
         }
-    ];
+    }
+
+    function formatDaysAgoText(days, isoStr) {
+        if (days === null || days === undefined) {
+            if (!isoStr) return 'Never';
+            var diff = Math.max(0, Math.floor((Date.now() - new Date(isoStr).getTime()) / 86400000));
+            if (isNaN(diff)) return 'Never';
+            days = diff;
+        }
+        if (days === 0) return 'Today';
+        if (days === 1) return '1d ago';
+        return days + 'd ago';
+    }
+
+    function formatRupeesCompact(amount) {
+        var n = Math.round(Number(amount || 0));
+        if (!n || isNaN(n)) return '&#8377;0';
+        try {
+            return '&#8377;' + n.toLocaleString('en-IN');
+        } catch (_) {
+            return '&#8377;' + n;
+        }
+    }
+
+    function formatStorageCell(school, p) {
+        if (p && typeof p.storageKB === 'number') {
+            return p.storageKB.toFixed(1) + ' KB';
+        }
+        if (school && school.storage_used && school.storage_used !== '0 MB') {
+            return escapeHTML(school.storage_used);
+        }
+        return '—';
+    }
+
+    async function toggleSchoolTestFlag(schoolId) {
+        var data = loadData();
+        var school = findSchoolById(data.schools, schoolId);
+        if (!school) return;
+        var nextVal = !(school.is_test === true);
+        try {
+            await updateDoc(doc(db, 'schools', schoolId), { is_test: nextVal });
+            school.is_test = nextVal;
+            saveData(data);
+            showToast(school.school_name + (nextVal ? ' marked as Test/Internal.' : ' unmarked as Test/Internal.'), 'info');
+            await fetchPulseData(true);
+        } catch (err) {
+            console.error('[SA Pulse] Failed to toggle is_test:', err);
+            showToast('Failed to update test school flag.', 'error');
+        }
+    }
+
+    var currentDrawerSchoolId = null;
+
+    function closeSchoolPulseDrawer() {
+        var overlay = document.getElementById('sa-pulse-drawer-overlay');
+        if (overlay) overlay.classList.remove('active');
+        currentDrawerSchoolId = null;
+    }
+
+    async function openSchoolPulseDrawer(schoolId) {
+        var overlay = document.getElementById('sa-pulse-drawer-overlay');
+        var bodyEl = document.getElementById('sa-drawer-body');
+        var nameEl = document.getElementById('sa-drawer-school-name');
+        var pillEl = document.getElementById('sa-drawer-health-pill');
+        var subEl = document.getElementById('sa-drawer-subtitle');
+        if (!overlay || !bodyEl) return;
+
+        currentDrawerSchoolId = schoolId;
+        var data = loadData();
+        var school = findSchoolById(data.schools, schoolId) || { school_id: schoolId, school_name: schoolId };
+        var cachedPulse = getSchoolPulse(school) || {};
+        var health = getEffectiveHealth(school);
+
+        if (nameEl) nameEl.textContent = school.school_name || schoolId;
+        if (pillEl) {
+            pillEl.className = 'sa-health-pill sa-health-' + health;
+            pillEl.innerHTML = health === 'active' ? '&#x1F7E2; Active' :
+                health === 'slowing' ? '&#x1F7E1; Slowing' :
+                health === 'at_risk' ? '&#x1F7E0; At-risk' :
+                health === 'test' ? '&#x26AA; Test' : '&#x1F534; Dormant';
+        }
+        if (subEl) {
+            subEl.textContent = (school.subdomain ? school.subdomain + '.ctrlshifts.in' : schoolId) +
+                (school.phone ? ' • ' + school.phone : '') +
+                (school.email ? ' • ' + school.email : '');
+        }
+        bodyEl.innerHTML = '<div style="text-align:center;padding:36px;color:rgba(148,163,184,0.85);">Loading 30-day activity strip &amp; fee logs...</div>';
+        overlay.classList.add('active');
+
+        try {
+            var token = await getSuperAdminIdToken();
+            var res = await fetch('/api/sa-pulse?schoolId=' + encodeURIComponent(schoolId), {
+                headers: token ? { 'Authorization': 'Bearer ' + token } : {}
+            });
+            var payload = await res.json().catch(function () { return {}; });
+            if (!res.ok || !payload.success || !payload.school) {
+                throw new Error(payload.error || 'Could not load school drill-down');
+            }
+            if (currentDrawerSchoolId !== schoolId) return;
+            var d = payload.school;
+            window.saPulseCache.bySchoolId[schoolId] = d;
+            renderPulseDrawerBody(d);
+        } catch (err) {
+            if (currentDrawerSchoolId !== schoolId) return;
+            bodyEl.innerHTML = '<div style="padding:18px;border-radius:10px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.3);color:#fca5a5;">' +
+                escapeHTML(err.message || 'Failed to load drill-down details.') + '</div>';
+        }
+    }
+
+    function renderPulseDrawerBody(d) {
+        var bodyEl = document.getElementById('sa-drawer-body');
+        if (!bodyEl || !d) return;
+
+        var daily30 = d.daily30 || [];
+        var maxLogins = Math.max(1, daily30.reduce(function (m, x) { return Math.max(m, x.totalLogins || 0); }, 0));
+        var maxFees = Math.max(1, daily30.reduce(function (m, x) { return Math.max(m, x.feeCount || 0); }, 0));
+
+        var loginBarsHtml = daily30.map(function (day) {
+            var h = day.totalLogins > 0 ? Math.max(16, Math.round((day.totalLogins / maxLogins) * 100)) : 8;
+            var bg = day.totalLogins > 0 ? '#34d399' : 'rgba(148,163,184,0.2)';
+            return '<div class="sa-strip-bar" style="height:' + h + '%;background:' + bg + ';" title="' + escapeAttr(day.date + ': ' + day.totalLogins + ' logins') + '"></div>';
+        }).join('');
+
+        var feeBarsHtml = daily30.map(function (day) {
+            var h = day.feeCount > 0 ? Math.max(16, Math.round((day.feeCount / maxFees) * 100)) : 8;
+            var bg = day.feeCount > 0 ? '#60a5fa' : 'rgba(148,163,184,0.2)';
+            return '<div class="sa-strip-bar" style="height:' + h + '%;background:' + bg + ';" title="' + escapeAttr(day.date + ': ' + day.feeCount + ' fee entries') + '"></div>';
+        }).join('');
+
+        var rs30 = d.roleSplit30d || { admin: 0, teacher: 0, parent: 0, staff: 0 };
+        var rs7 = d.roleSplit7d || { admin: 0, teacher: 0, parent: 0, staff: 0 };
+
+        var logsHtml = '';
+        var logs = d.recentFeeLogs || [];
+        if (logs.length === 0) {
+            logsHtml = '<div style="padding:14px;font-size:12.5px;color:rgba(148,163,184,0.8);background:rgba(255,255,255,0.02);border-radius:8px;">No recent fee activity logs found.</div>';
+        } else {
+            logsHtml = logs.map(function (l) {
+                var amtText = l.amount ? ('&#8377;' + Number(l.amount).toLocaleString('en-IN')) : '—';
+                var whenText = l.date || (l.timestamp ? String(l.timestamp).slice(0, 16).replace('T', ' ') : '—');
+                return '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12.5px;">' +
+                    '<div>' +
+                        '<div style="font-weight:600;">' + escapeHTML(l.studentName || l.action || 'Fee entry') + (l.receiptNo ? ' <span style="opacity:0.65;font-size:11px;">#' + escapeHTML(String(l.receiptNo)) + '</span>' : '') + '</div>' +
+                        '<div style="font-size:11px;opacity:0.65;">' + escapeHTML(whenText) + ' &bull; ' + escapeHTML(l.action || 'payment') + ' &bull; ' + escapeHTML(l.actor || 'Admin') + '</div>' +
+                    '</div>' +
+                    '<strong style="color:#34d399;white-space:nowrap;">' + amtText + '</strong>' +
+                '</div>';
+            }).join('');
+        }
+
+        bodyEl.innerHTML = '' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 14px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);">' +
+                '<div>' +
+                    '<div style="font-size:12px;opacity:0.7;">Diagnostic</div>' +
+                    '<div style="font-size:13.5px;font-weight:600;">' + escapeHTML(d.whatStopped || '—') + '</div>' +
+                '</div>' +
+                '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs" id="sa-drawer-toggle-test" data-school-id="' + escapeAttr(d.school_id) + '">' +
+                    (d.is_test ? 'Unmark Test/Internal' : 'Mark Test/Internal') +
+                '</button>' +
+            '</div>' +
+            '<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;">' +
+                '<div class="sa-call-card"><div style="font-size:11px;opacity:0.65;">Students</div><strong style="font-size:16px;">' + (d.studentsCount || 0) + '</strong>' + (d.admissions30d !== null && d.admissions30d !== undefined ? '<span style="font-size:11px;color:#34d399;">+' + d.admissions30d + ' (30d)</span>' : '') + '</div>' +
+                '<div class="sa-call-card"><div style="font-size:11px;opacity:0.65;">Logins (7d / 30d)</div><strong style="font-size:16px;">' + (d.logins7d || 0) + ' / ' + (d.logins30d || 0) + '</strong></div>' +
+                '<div class="sa-call-card"><div style="font-size:11px;opacity:0.65;">Fees (30d)</div><strong style="font-size:16px;">' + formatRupeesCompact(d.fees30dAmount) + '</strong><span style="font-size:11px;opacity:0.7;">' + (d.fees30dCount || 0) + ' txns</span></div>' +
+                '<div class="sa-call-card"><div style="font-size:11px;opacity:0.65;">Root Storage</div><strong style="font-size:16px;">' + formatStorageCell(d, d) + '</strong></div>' +
+            '</div>' +
+            '<div>' +
+                '<div style="font-size:12.5px;font-weight:700;margin-bottom:8px;">Role-wise Logins (7d / 30d)</div>' +
+                '<div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px;">' +
+                    '<span class="sa-feature-pill">Admin: <strong>' + rs7.admin + ' / ' + rs30.admin + '</strong></span>' +
+                    '<span class="sa-feature-pill">Teacher: <strong>' + rs7.teacher + ' / ' + rs30.teacher + '</strong></span>' +
+                    '<span class="sa-feature-pill">Parent: <strong>' + rs7.parent + ' / ' + rs30.parent + '</strong></span>' +
+                    '<span class="sa-feature-pill">Staff: <strong>' + rs7.staff + ' / ' + rs30.staff + '</strong></span>' +
+                '</div>' +
+            '</div>' +
+            '<div>' +
+                '<div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px;"><strong>Logins / Day (Last 30 IST days)</strong><span style="opacity:0.65;">Last login: ' + escapeHTML(d.lastLoginAt ? d.lastLoginAt.slice(0, 10) : 'Never') + '</span></div>' +
+                '<div class="sa-strip-grid">' + loginBarsHtml + '</div>' +
+            '</div>' +
+            '<div>' +
+                '<div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px;"><strong>Fee Entries / Day (Last 30 IST days)</strong><span style="opacity:0.65;">Last fee: ' + escapeHTML(d.lastFeeAt ? d.lastFeeAt.slice(0, 10) : 'Never') + '</span></div>' +
+                '<div class="sa-strip-grid">' + feeBarsHtml + '</div>' +
+            '</div>' +
+            '<div>' +
+                '<div style="font-size:12.5px;font-weight:700;margin-bottom:8px;">Last 10 Fee Activity Logs</div>' +
+                '<div style="border:1px solid rgba(255,255,255,0.08);border-radius:10px;overflow:hidden;">' + logsHtml + '</div>' +
+            '</div>';
+    }
 
 
     // ─── Data Layer ─────────────────────────────────────
@@ -602,6 +734,7 @@ window.saAuth = auth;
         initLeadsListener();
         
         renderDashboard();
+        fetchPulseData(false);
         showToast('Welcome back, Super Admin!', 'success');
         return true;
     }
@@ -953,142 +1086,286 @@ window.saAuth = auth;
 
     // ─── Dashboard Rendering ────────────────────────────
 
+    function getSchoolSortValue(school, field) {
+        var p = getSchoolPulse(school) || {};
+        switch (field) {
+            case 'school_name':
+                return String(school.school_name || '').toLowerCase();
+            case 'health':
+                var order = { active: 0, slowing: 1, at_risk: 2, dormant: 3, test: 4 };
+                return order[getEffectiveHealth(school)] !== undefined ? order[getEffectiveHealth(school)] : 3;
+            case 'lastActivity':
+                return p.lastActivityAt ? new Date(p.lastActivityAt).getTime() : 0;
+            case 'logins7d':
+                return Number(p.logins7d || 0);
+            case 'fees30dAmount':
+                return Number(p.fees30dAmount || 0);
+            case 'studentsCount':
+                return Number(p.studentsCount || 0);
+            case 'storageKB':
+                return typeof p.storageKB === 'number' ? p.storageKB : -1;
+            default:
+                return 0;
+        }
+    }
+
+    function renderDuplicatesBanner(allSchools) {
+        var banner = document.getElementById('sa-duplicates-banner');
+        if (!banner) return;
+        var dups = (window.saPulseCache && window.saPulseCache.duplicates) || [];
+        if (dups.length === 0) {
+            banner.classList.remove('visible');
+            banner.innerHTML = '';
+            return;
+        }
+        var rowsHtml = dups.map(function (g) {
+            return '<li><strong>' + escapeHTML(g.reason) + ':</strong> ' + (g.schoolNames || []).map(escapeHTML).join(' &harr; ') + '</li>';
+        }).join('');
+        banner.innerHTML = '<div style="font-weight:700;margin-bottom:4px;">&#9888;&#65039; Possible duplicate schools detected (' + dups.length + ')</div>' +
+            '<ul style="margin:0;padding-left:18px;font-size:12.5px;">' + rowsHtml + '</ul>';
+        banner.classList.add('visible');
+    }
+
+    function renderCallTodayPanel(allNonArchivedSchools) {
+        var listEl = document.getElementById('sa-call-today-list');
+        var countEl = document.getElementById('sa-call-today-count');
+        if (!listEl) return;
+
+        if (!window.saPulseCache.loaded && window.saPulseCache.loading) {
+            if (countEl) countEl.textContent = 'Computing school pulse...';
+            listEl.innerHTML = '<div style="font-size:12.5px;color:rgba(148,163,184,0.8);">Fetching live usage &amp; fee activity...</div>';
+            return;
+        }
+
+        var items = [];
+        allNonArchivedSchools.forEach(function (s) {
+            if (s.is_test === true) return;
+            var p = getSchoolPulse(s);
+            var h = getEffectiveHealth(s);
+            if (h === 'slowing' || h === 'at_risk') {
+                items.push({ school: s, pulse: p || {} });
+            }
+        });
+
+        items.sort(function (a, b) {
+            return Number(b.pulse.studentsCount || 0) - Number(a.pulse.studentsCount || 0);
+        });
+
+        if (countEl) countEl.textContent = items.length + ' school' + (items.length === 1 ? '' : 's') + ' need follow-up';
+
+        if (items.length === 0) {
+            listEl.innerHTML = '<div style="font-size:12.5px;color:rgba(148,163,184,0.85);">No Slowing or At-risk schools to call today.</div>';
+            return;
+        }
+
+        listEl.innerHTML = items.map(function (entry) {
+            var s = entry.school;
+            var p = entry.pulse;
+            var h = p.health || getEffectiveHealth(s);
+            var phone = s.phone || p.phone || 'No phone';
+            var adminName = s.admin_name || p.admin_name || 'School Admin';
+            var lastTxt = formatDaysAgoText(p.daysSinceLastActivity, p.lastActivityAt);
+            var waText = 'Hi ' + adminName + ', checking in from Pitthu School ERP regarding ' + (s.school_name || s.school_id) + '. Noticed ' + (p.whatStopped || 'activity slowed recently') + ' — need any help or training?';
+
+            return '<div class="sa-call-card">' +
+                '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">' +
+                    '<div>' +
+                        '<a href="#" class="sa-call-inspect" data-school-id="' + escapeAttr(s.school_id) + '" style="font-weight:700;color:inherit;text-decoration:none;font-size:13.5px;">' + escapeHTML(s.school_name || s.school_id) + '</a>' +
+                        '<div style="font-size:11.5px;opacity:0.7;">' + Number(p.studentsCount || 0) + ' students &bull; Last activity: <strong>' + escapeHTML(lastTxt) + '</strong></div>' +
+                    '</div>' +
+                    getHealthBadgeHtml(h) +
+                '</div>' +
+                '<div style="font-size:12px;color:#fbbf24;">' + escapeHTML(p.whatStopped || 'Activity slowed') + '</div>' +
+                '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;">' +
+                    '<span style="opacity:0.75;">' + escapeHTML(adminName) + ':</span>' +
+                    '<span class="sa-phone-selectable">' + escapeHTML(phone) + '</span>' +
+                    (s.phone ? '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-copy-btn" data-copy-text="' + escapeAttr(phone) + '">Copy Phone</button>' : '') +
+                    '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-copy-btn" data-copy-text="' + escapeAttr(waText) + '">Copy Msg</button>' +
+                '</div>' +
+            '</div>';
+        }).join('');
+    }
+
     /** Compute metrics and render the full dashboard. */
     function renderDashboard() {
         var data = loadData();
         var allSchools = data.schools || [];
-        var schools = allSchools.filter(function (s) {
+        var nonArchived = allSchools.filter(function (s) {
             return s.archived !== true;
         });
 
-        var total    = schools.length;
-        var active   = 0;
-        var paused   = 0;
-        var lastActivity = 'No data';
+        var showTestCb = document.getElementById('sa-toggle-show-test');
+        if (showTestCb) showTestCb.checked = !!state.showTestSchools;
 
-        schools.forEach(function (s) {
-            if (s.status === 'Active') active++;
-            else paused++;
+        // Visible scope depends on "Show test schools" toggle (metric cards count non-test unless showing test schools, or report non-test counts cleanly)
+        var scopedForCards = state.showTestSchools
+            ? nonArchived
+            : nonArchived.filter(function (s) { return s.is_test !== true; });
+
+        var total = scopedForCards.length;
+        var active = 0;
+        var slowing = 0;
+        var atRisk = 0;
+        var dormant = 0;
+
+        scopedForCards.forEach(function (s) {
+            var h = getEffectiveHealth(s);
+            if (h === 'active') active++;
+            else if (h === 'slowing') slowing++;
+            else if (h === 'at_risk') atRisk++;
+            else if (h === 'dormant') dormant++;
         });
 
-        // Find the most recent last_login for activity monitor
-        for (var i = 0; i < schools.length; i++) {
-            if (schools[i].status === 'Active' && schools[i].last_login) {
-                lastActivity = schools[i].last_login;
-                break;
-            }
-        }
+        renderMetricsCards(total, active, slowing, atRisk, dormant);
+        renderDuplicatesBanner(nonArchived);
+        renderCallTodayPanel(nonArchived);
 
-        renderMetricsCards(total, active, paused, lastActivity);
-
-        // Apply filters
-        var filteredSchools = schools;
-        if (state.statusFilter !== 'all') {
-            filteredSchools = filteredSchools.filter(function(s) {
-                return s.status === state.statusFilter;
+        // Filter schools table
+        var filteredSchools = scopedForCards.slice();
+        if (state.healthFilter && state.healthFilter !== 'all') {
+            filteredSchools = filteredSchools.filter(function (s) {
+                return getEffectiveHealth(s) === state.healthFilter;
             });
         }
         if (state.searchQuery) {
             var q = state.searchQuery.toLowerCase();
-            filteredSchools = filteredSchools.filter(function(s) {
-                return s.school_name.toLowerCase().indexOf(q) !== -1 ||
-                       s.subdomain.toLowerCase().indexOf(q) !== -1 ||
+            filteredSchools = filteredSchools.filter(function (s) {
+                return (s.school_name && s.school_name.toLowerCase().indexOf(q) !== -1) ||
+                       (s.subdomain && s.subdomain.toLowerCase().indexOf(q) !== -1) ||
+                       (s.phone && s.phone.toLowerCase().indexOf(q) !== -1) ||
                        (s.email && s.email.toLowerCase().indexOf(q) !== -1);
             });
         }
 
+        // Apply sorting
+        var dirMult = state.sortDir === 'asc' ? 1 : -1;
+        filteredSchools.sort(function (a, b) {
+            var va = getSchoolSortValue(a, state.sortBy);
+            var vb = getSchoolSortValue(b, state.sortBy);
+            if (typeof va === 'string' || typeof vb === 'string') {
+                return String(va).localeCompare(String(vb)) * dirMult;
+            }
+            return (va - vb) * dirMult;
+        });
+
+        // Update sort arrows
+        document.querySelectorAll('.sa-sortable-th').forEach(function (th) {
+            var key = th.getAttribute('data-sort');
+            var arrowEl = th.querySelector('.sa-sort-arrow');
+            if (!arrowEl) return;
+            if (key === state.sortBy) {
+                arrowEl.textContent = state.sortDir === 'asc' ? '▲' : '▼';
+            } else {
+                arrowEl.textContent = '';
+            }
+        });
+
         renderSchoolsTable(filteredSchools);
     }
 
-    /** Render the 4 metric cards. */
-    function renderMetricsCards(total, active, paused, lastActivity) {
+    /** Render the School Pulse health metric cards. */
+    function renderMetricsCards(total, active, slowing, atRisk, dormant) {
         metricsGrid.innerHTML = '' +
-            '<div class="sa-metric-card mc-total' + (state.statusFilter === 'all' ? ' active-filter' : '') + '" style="cursor: pointer;" data-filter="all">' +
+            '<div class="sa-metric-card mc-total' + (state.healthFilter === 'all' ? ' active-filter' : '') + '" style="cursor: pointer;" data-health-filter="all">' +
                 '<div class="sa-metric-icon"><span class="material-icons-round">domain</span></div>' +
                 '<div class="sa-metric-value">' + total + '</div>' +
                 '<div class="sa-metric-label">Total Schools</div>' +
             '</div>' +
-            '<div class="sa-metric-card mc-active' + (state.statusFilter === 'Active' ? ' active-filter' : '') + '" style="cursor: pointer;" data-filter="Active">' +
-                '<div class="sa-metric-icon"><span class="material-icons-round">check_circle</span></div>' +
+            '<div class="sa-metric-card mc-active' + (state.healthFilter === 'active' ? ' active-filter' : '') + '" style="cursor: pointer;" data-health-filter="active">' +
+                '<div class="sa-metric-icon"><span class="material-icons-round" style="color:#34d399;">check_circle</span></div>' +
                 '<div class="sa-metric-value">' + active + '</div>' +
-                '<div class="sa-metric-label">Active Schools</div>' +
+                '<div class="sa-metric-label">&#x1F7E2; Active (&le;3d)</div>' +
             '</div>' +
-            '<div class="sa-metric-card mc-paused' + (state.statusFilter === 'Paused' ? ' active-filter' : '') + '" style="cursor: pointer;" data-filter="Paused">' +
-                '<div class="sa-metric-icon"><span class="material-icons-round">pause_circle</span></div>' +
-                '<div class="sa-metric-value">' + paused + '</div>' +
-                '<div class="sa-metric-label">Inactive / Paused</div>' +
+            '<div class="sa-metric-card' + (state.healthFilter === 'slowing' ? ' active-filter' : '') + '" style="cursor: pointer;" data-health-filter="slowing">' +
+                '<div class="sa-metric-icon"><span class="material-icons-round" style="color:#facc15;">trending_down</span></div>' +
+                '<div class="sa-metric-value">' + slowing + '</div>' +
+                '<div class="sa-metric-label">&#x1F7E1; Slowing (4-10d)</div>' +
+            '</div>' +
+            '<div class="sa-metric-card' + (state.healthFilter === 'at_risk' ? ' active-filter' : '') + '" style="cursor: pointer;" data-health-filter="at_risk">' +
+                '<div class="sa-metric-icon"><span class="material-icons-round" style="color:#fb923c;">warning_amber</span></div>' +
+                '<div class="sa-metric-value">' + atRisk + '</div>' +
+                '<div class="sa-metric-label">&#x1F7E0; At-risk (11-30d)</div>' +
+            '</div>' +
+            '<div class="sa-metric-card mc-paused' + (state.healthFilter === 'dormant' ? ' active-filter' : '') + '" style="cursor: pointer;" data-health-filter="dormant">' +
+                '<div class="sa-metric-icon"><span class="material-icons-round" style="color:#f87171;">hotel</span></div>' +
+                '<div class="sa-metric-value">' + dormant + '</div>' +
+                '<div class="sa-metric-label">&#x1F534; Dormant (&gt;30d)</div>' +
             '</div>' +
             '<div class="sa-metric-card mc-monitor" style="cursor: pointer;" id="sa-trigger-activity-monitor">' +
                 '<div class="sa-metric-icon"><span class="material-icons-round">monitoring</span></div>' +
-                '<div class="sa-metric-value" style="font-size:1.15rem;line-height:1.4">' + escapeHTML(lastActivity) + '</div>' +
-                '<div class="sa-metric-label">Activity Monitor</div>' +
+                '<div class="sa-metric-value" style="font-size:1rem;line-height:1.4">' + (window.saPulseCache.loaded ? 'Live Pulse' : 'Loading...') + '</div>' +
+                '<div class="sa-metric-label">Activity Feed</div>' +
             '</div>';
     }
 
-    /** Build the schools directory table with expandable rows. */
+    /** Build the schools directory table with School Pulse metrics. */
     function renderSchoolsTable(schools) {
         if (!schools || schools.length === 0) {
             schoolsTbody.innerHTML =
-                '<tr><td colspan="5">' +
+                '<tr><td colspan="8">' +
                     '<div class="sa-empty-state">' +
                         '<span class="material-icons-round">school</span>' +
-                        '<h3>No Schools Onboarded Yet</h3>' +
-                        '<p>Click "Onboard School" to add your first tenant.</p>' +
+                        '<h3>No Schools Match Current Filter</h3>' +
+                        '<p>Try clearing filters or onboard a new school.</p>' +
                     '</div>' +
                 '</td></tr>';
             return;
         }
 
-        var data = loadData();
         var html = '';
 
         schools.forEach(function (school, idx) {
+            var p = getSchoolPulse(school) || {};
+            var h = getEffectiveHealth(school);
             var planClass = school.plan === 'Premium' ? 'sa-badge-premium' :
                             school.plan === 'Pro'     ? 'sa-badge-pro' : 'sa-badge-basic';
-            var statusClass = school.status === 'Active' ? 'sa-badge-active' : 'sa-badge-paused';
-            var statusIcon  = school.status === 'Active' ? 'fiber_manual_record' : 'pause_circle';
-            var featureCount = (school.allowed_features || []).length;
+            var lastActText = window.saPulseCache.loaded
+                ? formatDaysAgoText(p.daysSinceLastActivity, p.lastActivityAt)
+                : 'Loading...';
+            var logins7dText = window.saPulseCache.loaded ? String(p.logins7d || 0) : '—';
+            var logins30dSub = window.saPulseCache.loaded ? ('30d: ' + (p.logins30d || 0)) : '';
+            var fees30dText = window.saPulseCache.loaded ? formatRupeesCompact(p.fees30dAmount) : '—';
+            var fees30dSub = window.saPulseCache.loaded ? ((p.fees30dCount || 0) + ' txns') : '';
+            var studentsText = window.saPulseCache.loaded ? String(p.studentsCount || 0) : '—';
+            var admissionsSub = (window.saPulseCache.loaded && p.admissions30d !== null && p.admissions30d !== undefined)
+                ? ('+' + p.admissions30d + ' (30d)')
+                : '';
 
-            // Compute rough stats from main data if available (Active only)
-            var studentCount = 0;
-            var inactiveStudentCount = 0;
-            var leftStudentCount = 0;
-            var teacherCount = 0;
-            if (data.students && Array.isArray(data.students)) {
-                var validStudents = data.students.filter(function(s) { return !s.inTrash && s.status !== 'Deleted'; });
-                studentCount = validStudents.filter(function(s) { return s.status === 'Active'; }).length;
-                inactiveStudentCount = validStudents.filter(function(s) { return s.status === 'Inactive'; }).length;
-                leftStudentCount = validStudents.filter(function(s) { return s.status === 'Left'; }).length;
-            }
-            if (data.teachers && Array.isArray(data.teachers)) {
-                teacherCount = data.teachers.length;
-            }
-
-            // Main row
-            html += '<tr class="sa-school-row" data-school-id="' + escapeAttr(school.school_id) + '" data-idx="' + idx + '">' +
+            html += '<tr class="sa-school-row" data-school-id="' + escapeAttr(school.school_id) + '" data-idx="' + idx + '" style="cursor:pointer;">' +
                 '<td>' +
                     '<div class="sa-school-info">' +
-                        '<span class="sa-school-name">' + escapeHTML(school.school_name) + '</span>' +
+                        '<span class="sa-school-name">' + escapeHTML(school.school_name) + (school.status === 'Paused' ? ' <span class="sa-badge sa-badge-paused" style="font-size:10px;padding:1px 6px;">Paused</span>' : '') + '</span>' +
                         '<a href="' + (window.location.hostname === 'localhost' ? 'http://' + school.subdomain + '.localhost:3000' : 'https://' + school.subdomain + '.ctrlshifts.in') + '" target="_blank" class="sa-subdomain-link" data-school-id="' + escapeAttr(school.school_id) + '">' + escapeHTML(school.subdomain) + '.ctrlshifts.in</a>' +
                     '</div>' +
                 '</td>' +
+                '<td>' + getHealthBadgeHtml(h) + '</td>' +
                 '<td>' +
-                    '<span class="sa-badge ' + planClass + '">' + escapeHTML(school.plan) + '</span>' +
-                    '<div style="font-size:0.75rem;color:var(--text-muted);margin-top:4px">' + escapeHTML(school.storage_used || '—') + '</div>' +
+                    '<div style="font-weight:600;font-size:12.5px;">' + escapeHTML(lastActText) + '</div>' +
+                    (p.lastLoginRole ? '<div style="font-size:11px;opacity:0.6;">Role: ' + escapeHTML(p.lastLoginRole) + '</div>' : '') +
                 '</td>' +
                 '<td>' +
-                    '<span class="sa-badge ' + statusClass + '">' +
-                        '<span class="material-icons-round" style="font-size:0.6rem">' + statusIcon + '</span> ' +
-                        escapeHTML(school.status) +
-                    '</span>' +
+                    '<strong>' + escapeHTML(logins7dText) + '</strong>' +
+                    (logins30dSub ? '<div style="font-size:11px;opacity:0.65;">' + escapeHTML(logins30dSub) + '</div>' : '') +
                 '</td>' +
                 '<td>' +
-                    '<span class="sa-features-count">' + featureCount + ' modules</span>' +
+                    '<strong>' + fees30dText + '</strong>' +
+                    (fees30dSub ? '<div style="font-size:11px;opacity:0.65;">' + escapeHTML(fees30dSub) + '</div>' : '') +
+                '</td>' +
+                '<td>' +
+                    '<strong>' + escapeHTML(studentsText) + '</strong>' +
+                    (admissionsSub ? '<div style="font-size:11px;color:#34d399;">' + escapeHTML(admissionsSub) + '</div>' : '') +
+                '</td>' +
+                '<td>' +
+                    '<span class="sa-badge ' + planClass + '">' + escapeHTML(school.plan || 'Basic') + '</span>' +
+                    '<div style="font-size:0.75rem;color:var(--text-muted);margin-top:4px">' + formatStorageCell(school, p) + '</div>' +
                 '</td>' +
                 '<td>' +
                     '<div class="sa-actions">' +
                         '<button class="sa-action-btn btn-edit" data-action="edit" data-school-id="' + escapeAttr(school.school_id) + '" title="Edit School">' +
                             '<span class="material-icons-round">edit</span> Edit' +
+                        '</button>' +
+                        '<button class="sa-action-btn" data-action="toggle-test" data-school-id="' + escapeAttr(school.school_id) + '" title="Toggle Test/Internal School">' +
+                            (school.is_test ? 'Unmark Test' : 'Test') +
                         '</button>' +
                         (school.status === 'Active'
                             ? '<button class="sa-action-btn btn-pause" data-action="toggle-status" data-school-id="' + escapeAttr(school.school_id) + '" title="Pause School"><span class="material-icons-round">pause</span> Pause</button>'
@@ -1103,57 +1380,6 @@ window.saAuth = auth;
                         '<button class="sa-action-btn btn-archive" data-action="archive" data-school-id="' + escapeAttr(school.school_id) + '" title="Archive School">' +
                             '<span class="material-icons-round">archive</span> Archive' +
                         '</button>' +
-                    '</div>' +
-                '</td>' +
-            '</tr>';
-
-            // Expandable detail row
-            var featurePills = '';
-            (school.allowed_features || []).forEach(function (f) {
-                var label = FEATURE_LABELS[f] || f;
-                featurePills += '<span class="sa-feature-pill">' + escapeHTML(label) + '</span>';
-            });
-
-            html += '<tr class="sa-expand-row" data-expand-for="' + escapeAttr(school.school_id) + '">' +
-                '<td colspan="5">' +
-                    '<div class="sa-expand-content">' +
-                        '<div class="sa-expand-inner">' +
-                            '<div class="sa-expand-section">' +
-                                '<h4>Enabled Features</h4>' +
-                                '<div class="sa-feature-pills">' + featurePills + '</div>' +
-                            '</div>' +
-                            '<div class="sa-expand-section">' +
-                                '<h4>Database Stats</h4>' +
-                                '<div class="sa-expand-stat">' +
-                                    '<span class="material-icons-round">groups</span>' +
-                                    'Students: <strong>' + studentCount + ' Active</strong>' +
-                                    ((inactiveStudentCount > 0 || leftStudentCount > 0) ? ' <span style="font-size:10px; color:var(--text-muted);">(' + inactiveStudentCount + ' Inactive, ' + leftStudentCount + ' Left)</span>' : '') +
-                                '</div>' +
-                                '<div class="sa-expand-stat">' +
-                                    '<span class="material-icons-round">school</span>' +
-                                    'Teachers: <strong>' + teacherCount + '</strong>' +
-                                '</div>' +
-                                '<div class="sa-expand-stat">' +
-                                    '<span class="material-icons-round">event</span>' +
-                                    'Renewal: <strong>' + escapeHTML(school.renewal_date || '—') + '</strong>' +
-                                '</div>' +
-                            '</div>' +
-                            '<div class="sa-expand-section">' +
-                                '<h4>Storage &amp; Activity</h4>' +
-                                '<div class="sa-expand-stat">' +
-                                    '<span class="material-icons-round">cloud</span>' +
-                                    'Used: <strong>' + escapeHTML(school.storage_used || '—') + '</strong>' +
-                                '</div>' +
-                                '<div class="sa-expand-stat">' +
-                                    '<span class="material-icons-round">schedule</span>' +
-                                    'Last Login: <strong>' + escapeHTML(school.last_login || '—') + '</strong>' +
-                                '</div>' +
-                                '<div class="sa-expand-stat">' +
-                                    '<span class="material-icons-round">mail</span>' +
-                                    escapeHTML(school.email || '—') +
-                                '</div>' +
-                            '</div>' +
-                        '</div>' +
                     '</div>' +
                 '</td>' +
             '</tr>';
@@ -1702,10 +1928,10 @@ window.saAuth = auth;
         }
     }
 
-    /** Render the Recovery Center soft-deleted records. */
+    /** Render the Recovery Center soft-deleted records (mock seeds filtered out). */
     function renderRecoveryCenter() {
         var data = loadData();
-        var trash = data.recovery_trash || [];
+        var trash = filterMockRecoveryRecords(data.recovery_trash || []);
         if (trash.length === 0) {
             recoveryTbody.innerHTML = 
                 '<tr><td colspan="5">' +
@@ -1776,17 +2002,17 @@ window.saAuth = auth;
         }
     }
 
-    /** Render the Support Tickets workspace. */
+    /** Render the Support Tickets workspace (mock seeds filtered out). */
     function renderSupportTickets() {
         var data = loadData();
-        var tickets = data.support_tickets || [];
+        var tickets = filterMockSupportTickets(data.support_tickets || []);
         if (tickets.length === 0) {
             ticketsTbody.innerHTML = 
                 '<tr><td colspan="6">' +
                     '<div class="sa-empty-state">' +
                         '<span class="material-icons-round">confirmation_number</span>' +
-                        '<h3>No Tickets Found</h3>' +
-                        '<p>All clean! No after-sales support tickets available.</p>' +
+                        '<h3>No tickets yet</h3>' +
+                        '<p>All clean! No support tickets recorded.</p>' +
                     '</div>' +
                 '</td></tr>';
             return;
@@ -1890,7 +2116,7 @@ window.saAuth = auth;
         profPlanBadge.className = 'sa-badge ' + planClass;
         profPlanBadge.textContent = school.plan;
 
-        profStorage.textContent = school.storage_used || '0 MB';
+        profStorage.textContent = formatStorageCell(school, getSchoolPulse(school));
 
         var statusClass = school.status === 'Active' ? 'sa-badge-active' : 'sa-badge-paused';
         profStatusBadge.className = 'sa-badge ' + statusClass;
@@ -1955,10 +2181,10 @@ window.saAuth = auth;
         });
     }
 
-    /** Render Audit Logs strictly for a specific school. */
+    /** Render Audit Logs strictly for a specific school (mock seeds filtered out). */
     function renderProfileAuditLogs(schoolId) {
         var data = loadData();
-        var allLogs = data.audit_logs || [];
+        var allLogs = filterMockAuditLogEntries(data.audit_logs || []);
         var schoolLogs = allLogs.filter(function (log) {
             return log.school_id === schoolId;
         });
@@ -3127,7 +3353,7 @@ window.saAuth = auth;
                 subdomain:        subdomain,
                 plan:             plan,
                 status:           status,
-                storage_used:     '0 MB',
+                storage_used:     '',
                 renewal_date:     renewal,
                 last_login:       'Never',
                 logo_url:         logoUrl,
@@ -3463,51 +3689,44 @@ window.saAuth = auth;
 
     function renderActivityLogs() {
         var data = loadData();
-        var schools = data.schools || [];
+        var schools = (data.schools || []).filter(function (s) { return s.archived !== true && s.is_test !== true; });
+        var realLogs = filterMockAuditLogEntries(data.audit_logs || []);
         var logsContainer = document.getElementById('sa-activity-logs');
         if (!logsContainer) return;
 
-        var templates = [
-            { text: "{name} upgraded to Premium subscription plan", tag: "Billing Alert", type: "activity", time: "Just now" },
-            { text: "High Churn Risk: {name} inactive for 7 days", tag: "Churn Risk", type: "churn", time: "15 mins ago" },
-            { text: "High Storage Alert: {name} system storage usage crossed 90%", tag: "Warning", type: "warning", time: "2 hours ago" },
-            { text: "Subscription renewal due in 3 days for {name}", tag: "Warning", type: "warning", time: "4 hours ago" },
-            { text: "Security Alert: Multiple failed admin login attempts on {name}", tag: "Warning", type: "warning", time: "1 day ago" },
-            { text: "{name} successfully onboarded to Pro plan", tag: "Billing Alert", type: "activity", time: "2 days ago" }
-        ];
+        var itemsHtml = [];
 
-        var html = '';
-        
-        schools.forEach(function (school, sIdx) {
-            var numLogs = school.status === 'Paused' ? 1 : 2;
-            for (var j = 0; j < numLogs; j++) {
-                var template = templates[(sIdx * 2 + j) % templates.length];
-                var tagClass = 'sa-tag-' + template.type;
-                var text = template.text.replace('{name}', school.school_name);
-                
-                var currentTag = template.tag;
-                var currentTypeClass = tagClass;
-                var currentText = text;
-                
-                if (school.status === 'Paused' && j === 0) {
-                    currentTag = 'Churn Risk';
-                    currentTypeClass = 'sa-tag-churn';
-                    currentText = 'High Churn Risk: ' + school.school_name + ' is paused and inactive for 15 days';
-                }
-
-                html += '<div class="sa-activity-item">' +
-                    '<span class="sa-activity-tag ' + currentTypeClass + '">' + currentTag + '</span>' +
-                    '<div style="font-size:13px; font-weight:600; line-height:1.4; color: inherit;">' + escapeHTML(currentText) + '</div>' +
-                    '<span class="sa-activity-time">' + template.time + '</span>' +
-                '</div>';
+        // Real pulse alerts for At-risk / Slowing schools
+        schools.forEach(function (school) {
+            var p = getSchoolPulse(school);
+            if (!p) return;
+            if (p.health === 'at_risk' || p.health === 'slowing') {
+                itemsHtml.push(
+                    '<div class="sa-activity-item">' +
+                        '<span class="sa-activity-tag ' + (p.health === 'at_risk' ? 'sa-tag-warning' : 'sa-tag-churn') + '">' + escapeHTML(p.healthLabel || p.health) + '</span>' +
+                        '<div style="font-size:13px; font-weight:600; line-height:1.4; color: inherit;">' + escapeHTML(school.school_name + ': ' + (p.whatStopped || 'Activity slowing')) + '</div>' +
+                        '<span class="sa-activity-time">' + escapeHTML(formatDaysAgoText(p.daysSinceLastActivity, p.lastActivityAt)) + '</span>' +
+                    '</div>'
+                );
             }
         });
 
-        if (schools.length === 0) {
-            html = '<div style="text-align:center; padding: 24px; color:rgba(255,255,255,0.4)">No active alerts. Onboard a school to see logs.</div>';
-        }
+        // Real audit log entries (filtered of mock seeds)
+        realLogs.slice(0, 20).forEach(function (log) {
+            itemsHtml.push(
+                '<div class="sa-activity-item">' +
+                    '<span class="sa-activity-tag sa-tag-activity">' + escapeHTML(log.actor || 'System') + '</span>' +
+                    '<div style="font-size:13px; font-weight:600; line-height:1.4; color: inherit;">' + escapeHTML((log.school_id ? '[' + log.school_id + '] ' : '') + (log.action || 'Activity')) + '</div>' +
+                    '<span class="sa-activity-time">' + escapeHTML(log.timestamp || '') + '</span>' +
+                '</div>'
+            );
+        });
 
-        logsContainer.innerHTML = html;
+        if (itemsHtml.length === 0) {
+            logsContainer.innerHTML = '<div style="text-align:center; padding: 24px; color:rgba(255,255,255,0.4)">No real activity alerts or logs yet.</div>';
+        } else {
+            logsContainer.innerHTML = itemsHtml.join('');
+        }
     }
 
     // ─── Event Listeners ────────────────────────────────
@@ -3652,14 +3871,92 @@ window.saAuth = auth;
                 if (card.classList.contains('mc-monitor')) {
                     openActivityModal();
                 } else {
-                    var filter = card.getAttribute('data-filter');
-                    if (filter) {
-                        state.statusFilter = filter;
+                    var hFilter = card.getAttribute('data-health-filter');
+                    if (hFilter) {
+                        state.healthFilter = (state.healthFilter === hFilter && hFilter !== 'all') ? 'all' : hFilter;
                         renderDashboard();
                     }
                 }
             }
         });
+
+        // Show test schools toggle & Refresh pulse button
+        var toggleShowTestEl = document.getElementById('sa-toggle-show-test');
+        if (toggleShowTestEl) {
+            toggleShowTestEl.addEventListener('change', function () {
+                state.showTestSchools = !!this.checked;
+                renderDashboard();
+            });
+        }
+        var btnRefreshPulse = document.getElementById('sa-btn-refresh-pulse');
+        if (btnRefreshPulse) {
+            btnRefreshPulse.addEventListener('click', function () {
+                fetchPulseData(true);
+            });
+        }
+
+        // Table sortable headers
+        document.querySelectorAll('.sa-sortable-th').forEach(function (th) {
+            th.addEventListener('click', function () {
+                var sortKey = th.getAttribute('data-sort');
+                if (!sortKey) return;
+                if (state.sortBy === sortKey) {
+                    state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+                } else {
+                    state.sortBy = sortKey;
+                    state.sortDir = (sortKey === 'school_name' || sortKey === 'health') ? 'asc' : 'desc';
+                }
+                renderDashboard();
+            });
+        });
+
+        // Call Today panel delegation (copy phone/msg & inspect drawer)
+        var callTodayPanel = document.getElementById('sa-call-today-panel');
+        if (callTodayPanel) {
+            callTodayPanel.addEventListener('click', function (e) {
+                var copyBtn = e.target.closest('.sa-copy-btn');
+                if (copyBtn) {
+                    var txt = copyBtn.getAttribute('data-copy-text') || '';
+                    if (txt && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                        navigator.clipboard.writeText(txt).then(function () {
+                            showToast('Copied to clipboard.', 'success');
+                        }).catch(function () {
+                            showToast('Copy failed — please select and copy manually.', 'warning');
+                        });
+                    }
+                    return;
+                }
+                var inspectLink = e.target.closest('.sa-call-inspect');
+                if (inspectLink) {
+                    e.preventDefault();
+                    var sid = inspectLink.getAttribute('data-school-id');
+                    if (sid) openSchoolPulseDrawer(sid);
+                }
+            });
+        }
+
+        // Slide-over Pulse Drawer events
+        var drawerOverlay = document.getElementById('sa-pulse-drawer-overlay');
+        var drawerClose = document.getElementById('sa-drawer-close');
+        var drawerOpenProfile = document.getElementById('sa-drawer-open-profile');
+        if (drawerClose) drawerClose.addEventListener('click', closeSchoolPulseDrawer);
+        if (drawerOverlay) {
+            drawerOverlay.addEventListener('click', function (e) {
+                if (e.target === drawerOverlay) closeSchoolPulseDrawer();
+                var tBtn = e.target.closest('#sa-drawer-toggle-test');
+                if (tBtn) {
+                    var tid = tBtn.getAttribute('data-school-id');
+                    if (tid) toggleSchoolTestFlag(tid).then(function () { openSchoolPulseDrawer(tid); });
+                }
+            });
+        }
+        if (drawerOpenProfile) {
+            drawerOpenProfile.addEventListener('click', function () {
+                var sid = currentDrawerSchoolId;
+                closeSchoolPulseDrawer();
+                if (sid) openSchoolProfileModal(sid);
+            });
+        }
 
         // Search input
         var searchInput = document.getElementById('sa-search');
@@ -3689,6 +3986,7 @@ window.saAuth = auth;
             await ensureDataLoaded();
             initLeadsListener();
             renderDashboard();
+            fetchPulseData(false);
         } else {
             sessionStorage.removeItem(SESSION_KEY);
             loginPage.classList.remove('hidden');
@@ -3958,6 +4256,9 @@ window.saAuth = auth;
                     case 'edit':
                         showSchoolModal(schoolId);
                         break;
+                    case 'toggle-test':
+                        toggleSchoolTestFlag(schoolId);
+                        break;
                     case 'toggle-status':
                         toggleSchoolStatus(schoolId);
                         break;
@@ -3971,11 +4272,11 @@ window.saAuth = auth;
                 return;
             }
 
-            // Row click: Open Detailed School Profile Modal
+            // Row click: Open Read-Only School Pulse Drill-Down Drawer
             var schoolRow = target.closest('.sa-school-row');
             if (schoolRow) {
                 var sid = schoolRow.getAttribute('data-school-id');
-                openSchoolProfileModal(sid);
+                openSchoolPulseDrawer(sid);
             }
         });
 

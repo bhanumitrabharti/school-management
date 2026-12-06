@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, getFirestore, connectFirestoreEmulator, doc, getDoc, getDocFromServer, setDoc, updateDoc, deleteDoc, collection, getDocs, onSnapshot, serverTimestamp, FieldPath, waitForPendingWrites, terminate, clearIndexedDbPersistence, query, where, limit, orderBy, startAfter, writeBatch, deleteField, arrayUnion, runTransaction } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, getFirestore, connectFirestoreEmulator, doc, getDoc, getDocFromServer, setDoc, updateDoc, deleteDoc, collection, getDocs, onSnapshot, serverTimestamp, increment, FieldPath, waitForPendingWrites, terminate, clearIndexedDbPersistence, query, where, limit, orderBy, startAfter, writeBatch, deleteField, arrayUnion, runTransaction } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
 import { getAuth, signInWithEmailAndPassword, signOut, setPersistence, browserSessionPersistence, connectAuthEmulator } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js";
 import { getStorage, ref, uploadBytes, getDownloadURL, deleteObject, connectStorageEmulator } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-storage.js";
 
@@ -55,7 +55,7 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v94';
+window.APP_VERSION = window.APP_VERSION || 'v95';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
@@ -63,7 +63,7 @@ if (typeof window.updateVersionUI === 'function') {
 // Expose Firestore and Auth globally for any non-module components
 window.db = dbInstance;
 window.auth = authInst;
-window.firestore = { doc, getDoc, getDocFromServer, setDoc, updateDoc, deleteDoc, collection, getDocs, onSnapshot, FieldPath, waitForPendingWrites, terminate, clearIndexedDbPersistence, createFirestoreInstance, query, where, limit, orderBy, startAfter, writeBatch, deleteField, arrayUnion, runTransaction };
+window.firestore = { doc, getDoc, getDocFromServer, setDoc, updateDoc, deleteDoc, collection, getDocs, onSnapshot, serverTimestamp: (typeof serverTimestamp !== 'undefined' ? serverTimestamp : undefined), increment: (typeof increment !== 'undefined' ? increment : undefined), FieldPath, waitForPendingWrites, terminate, clearIndexedDbPersistence, createFirestoreInstance, query, where, limit, orderBy, startAfter, writeBatch, deleteField, arrayUnion, runTransaction };
 const storage = getStorage(app);
 const urlParamsStorage = (typeof window !== 'undefined' && window.location) ? new URLSearchParams(window.location.search) : null;
 const storageEmulatorPort = (urlParamsStorage && urlParamsStorage.get('storage_emulator_port')) || (typeof window !== 'undefined' && window.__STORAGE_EMULATOR_PORT__);
@@ -98,6 +98,64 @@ window.SchoolApp = {
   _saveQueue: Promise.resolve(),
   _pendingSaveCount: 0,
   _lastFeeSaveBlockedReason: null,
+
+  getIstDateString() {
+    var istNow = new Date(Date.now() + 330 * 60 * 1000);
+    return istNow.toISOString().slice(0, 10);
+  },
+
+  trackUsageDaily(schoolId, role, opts) {
+    try {
+      opts = opts || {};
+      if (!schoolId || !window.db || !window.firestore || typeof window.firestore.setDoc !== 'function') {
+        return Promise.resolve(false);
+      }
+      // Never track Super Admin impersonation sessions
+      var isImpFlag = typeof sessionStorage !== 'undefined' && sessionStorage.getItem('isImpersonating') === 'true';
+      var authUid = window.auth && window.auth.currentUser && window.auth.currentUser.uid;
+      if (isImpFlag || opts.isImpersonating || authUid === 'cq647u1GfCXISzf7XMw8pxH76I72') {
+        return Promise.resolve(false);
+      }
+      // Skip localhost / emulator unless explicit debug flag is set
+      var host = (typeof window !== 'undefined' && window.location && window.location.hostname) || '';
+      var search = (typeof window !== 'undefined' && window.location && window.location.search) || '';
+      var isLocalOrEmu = (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        !!(typeof window !== 'undefined' && window.__FIRESTORE_EMULATOR_PORT__) ||
+        search.indexOf('emulator_port=') !== -1
+      );
+      var debugTracking = (typeof window !== 'undefined' && window.__DEBUG_USAGE_TRACKING__ === true) ||
+        (typeof localStorage !== 'undefined' && localStorage.getItem('debug_usage_tracking') === 'true');
+      if (isLocalOrEmu && !debugTracking) {
+        return Promise.resolve(false);
+      }
+      var normRole = (role === 'admin' || role === 'teacher' || role === 'parent' || role === 'staff') ? role : 'staff';
+      var dateStr = this.getIstDateString();
+      var sessionKey = 'usage_tracked_' + schoolId + '_' + dateStr + '_' + normRole;
+      if (opts.sessionRestore && typeof sessionStorage !== 'undefined' && sessionStorage.getItem(sessionKey) === '1') {
+        return Promise.resolve(false);
+      }
+      if (typeof sessionStorage !== 'undefined') {
+        try { sessionStorage.setItem(sessionKey, '1'); } catch (_) {}
+      }
+      var usageRef = window.firestore.doc(window.db, 'tenant_data', schoolId, 'usage_daily', dateStr);
+      var payload = {
+        last_seen_at: window.firestore.serverTimestamp(),
+        last_seen_role: normRole
+      };
+      payload['logins_' + normRole] = window.firestore.increment(1);
+      return Promise.resolve(window.firestore.setDoc(usageRef, payload, { merge: true }))
+        .then(function() { return true; })
+        .catch(function(err) {
+          console.warn('[Usage] tracking write failed:', err && err.message ? err.message : err);
+          return false;
+        });
+    } catch (err) {
+      console.warn('[Usage] tracking error:', err && err.message ? err.message : err);
+      return Promise.resolve(false);
+    }
+  },
 
   // ---------- Data Store ----------
   store: {
@@ -5202,6 +5260,7 @@ window.SchoolApp = {
       this._verifiedSchoolAccess = { uid: credentials.email, schoolId: targetSchoolId, role: role };
       this.attachAuthenticatedListeners(targetSchoolId);
       this.applyUserTheme();
+      this.trackUsageDaily(targetSchoolId, role, { isFreshLogin: true });
 
       // Clear pre-login poisoned caches
       if (this._feesYears) this._feesYears = {};
@@ -8793,6 +8852,7 @@ document.addEventListener('DOMContentLoaded', async function() {
           }
           SchoolApp.attachAuthenticatedListeners(currentSchoolId);
           SchoolApp.applyUserTheme();
+          SchoolApp.trackUsageDaily(currentSchoolId, role, { sessionRestore: true });
           SchoolApp.setupEventListeners();
           SchoolApp.updateSidebarLockBadges();
           SchoolApp.updateNotificationBadge();

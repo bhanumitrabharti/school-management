@@ -232,6 +232,54 @@ service cloud.firestore {
       allow write: if isSuperAdmin();
     }
 
+    // Daily Usage Pulse Counters — Admin/Teacher/Staff increment on login; Super Admin read-only
+    function validUsageDailyCreate() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['logins_admin', 'logins_teacher', 'logins_parent', 'logins_staff', 'last_seen_at', 'last_seen_role'])
+        && d.get('last_seen_role', '') in ['admin', 'teacher', 'parent', 'staff']
+        && d.get('last_seen_at', null) == request.time
+        && d.get('logins_admin', 0) is int && d.get('logins_admin', 0) in [0, 1]
+        && d.get('logins_teacher', 0) is int && d.get('logins_teacher', 0) in [0, 1]
+        && d.get('logins_parent', 0) is int && d.get('logins_parent', 0) in [0, 1]
+        && d.get('logins_staff', 0) is int && d.get('logins_staff', 0) in [0, 1]
+        && (d.get('logins_admin', 0) + d.get('logins_teacher', 0) + d.get('logins_parent', 0) + d.get('logins_staff', 0)) == 1;
+    }
+
+    function validUsageCounterStep(key) {
+      let next = request.resource.data.get(key, 0);
+      let prev = resource.data.get(key, 0);
+      return next is int && (next == prev || next == prev + 1);
+    }
+
+    function validUsageDailyUpdate() {
+      let d = request.resource.data;
+      let r = resource.data;
+      let totalPrev = r.get('logins_admin', 0) + r.get('logins_teacher', 0) + r.get('logins_parent', 0) + r.get('logins_staff', 0);
+      let totalNext = d.get('logins_admin', 0) + d.get('logins_teacher', 0) + d.get('logins_parent', 0) + d.get('logins_staff', 0);
+      return d.diff(r).affectedKeys().hasOnly(['logins_admin', 'logins_teacher', 'logins_parent', 'logins_staff', 'last_seen_at', 'last_seen_role'])
+        && d.keys().hasOnly(['logins_admin', 'logins_teacher', 'logins_parent', 'logins_staff', 'last_seen_at', 'last_seen_role'])
+        && d.get('last_seen_role', '') in ['admin', 'teacher', 'parent', 'staff']
+        && d.get('last_seen_at', null) == request.time
+        && validUsageCounterStep('logins_admin')
+        && validUsageCounterStep('logins_teacher')
+        && validUsageCounterStep('logins_parent')
+        && validUsageCounterStep('logins_staff')
+        && totalNext == totalPrev + 1;
+    }
+
+    match /tenant_data/{schoolId}/usage_daily/{dateStr} {
+      allow read:   if isSuperAdmin();
+      allow create: if dateStr.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+                       && canAccessSchool(schoolId)
+                       && !isSuperAdmin()
+                       && validUsageDailyCreate();
+      allow update: if dateStr.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+                       && canAccessSchool(schoolId)
+                       && !isSuperAdmin()
+                       && validUsageDailyUpdate();
+      allow delete: if false;
+    }
+
     // Platform Health Monitor
     match /platform_health/{schoolId} {
       allow read, write: if isSuperAdmin();
@@ -714,6 +762,7 @@ service cloud.firestore {
                       && subcollection != 'exam_audit_log'
                       && subcollection != 'trash'
                       && subcollection != 'migration_reports'
+                      && subcollection != 'usage_daily'
                       && !subcollection.matches('accounts_.*')
                       && !subcollection.matches('payroll_.*')
                       && (canAccessSchool(schoolId) || isSuperAdmin());
@@ -738,6 +787,7 @@ service cloud.firestore {
                       && subcollection != 'exam_audit_log'
                       && subcollection != 'trash'
                       && subcollection != 'migration_reports'
+                      && subcollection != 'usage_daily'
                       && !subcollection.matches('accounts_.*')
                       && !subcollection.matches('payroll_.*')
                       && (isSchoolAdmin(schoolId) || isSuperAdmin());

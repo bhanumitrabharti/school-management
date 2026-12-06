@@ -1,7 +1,7 @@
 /**
  * js/parents.js
  * Pitthu Parent Portal — Lightweight Client Controller
- * Version: v94
+ * Version: v95
  *
  * Handles:
  *   - Turnstile verification
@@ -629,6 +629,9 @@ async function handleVerifyOtp(e) {
       throw new Error('Authentication token missing from server response.');
     }
 
+    // Mark fresh OTP sign-in so context loader tracks parent usage once
+    state._freshOtpLogin = true;
+
     // Sign in to Firebase Auth with custom token
     await signInWithCustomToken(auth, data.customToken);
   } catch (err) {
@@ -682,6 +685,35 @@ async function fetchContextAndLoad() {
 
     // Persist latest context to cache (C3)
     saveCachedContext(state.schools, state.activeSchoolId);
+
+    // Best-effort fire-and-forget daily login tracking (non-blocking)
+    try {
+      const host = (window.location && window.location.hostname) || '';
+      const search = (window.location && window.location.search) || '';
+      const isLocalOrEmu = host === 'localhost' || host === '127.0.0.1' || !!window.__FIRESTORE_EMULATOR_PORT__ || search.indexOf('emulator_port=') !== -1;
+      const debugTracking = window.__DEBUG_USAGE_TRACKING__ === true || (typeof localStorage !== 'undefined' && localStorage.getItem('debug_usage_tracking') === 'true');
+      const istDate = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+      const trackKey = 'parent_usage_tracked_' + istDate;
+      const isFresh = !!state._freshOtpLogin;
+      state._freshOtpLogin = false;
+      const alreadyTracked = typeof sessionStorage !== 'undefined' && sessionStorage.getItem(trackKey) === '1';
+      if ((!isLocalOrEmu || debugTracking) && (isFresh || !alreadyTracked)) {
+        if (typeof sessionStorage !== 'undefined') {
+          try { sessionStorage.setItem(trackKey, '1'); } catch (_) {}
+        }
+        fetch('/api/parents?action=track-usage', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${idToken}`,
+            'x-parent-email': state.email || user.email || ''
+          },
+          body: JSON.stringify({})
+        }).catch(function(e) { console.warn('[Parents] usage track skipped:', e && e.message); });
+      }
+    } catch (trackErr) {
+      console.warn('[Parents] usage track error:', trackErr && trackErr.message);
+    }
 
     // Auto-select school if only 1, otherwise prompt selection
     if (state.schools.length === 1) {
