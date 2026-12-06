@@ -24,6 +24,8 @@ const {
   shiftIstDateString,
   computeHealthStatus,
   computeWhatStopped,
+  classifyFeeLogKind,
+  summarizeFeeTransactions,
   findDuplicateSchoolGroups,
   filterMockRecovery,
   filterMockTickets,
@@ -182,9 +184,16 @@ async function seedBrowserSchool() {
     const rdb = ctx.firestore();
     await rdb.doc('school_access/admin_s1').set({ schoolId: 'school_alpha', role: 'admin' });
     await rdb.doc('school_access/teacher_s1').set({ schoolId: 'school_alpha', role: 'teacher', teacherId: 'T1' });
+    await rdb.doc('school_access/staff_s1').set({ schoolId: 'school_alpha', role: 'accountant' });
     await rdb.doc('school_access/admin_s2').set({ schoolId: 'school_beta', role: 'admin' });
     await rdb.doc('tenant_data/school_alpha').set({ settings: { schoolName: 'Alpha' } });
     await rdb.doc('tenant_data/school_beta').set({ settings: { schoolName: 'Beta' } });
+    // Doc pre-populated with parent login via Admin SDK to verify subsequent admin update preserves logins_parent
+    await rdb.doc('tenant_data/school_alpha/usage_daily/2026-11-28').set({
+      logins_parent: 2,
+      last_seen_at: new Date(),
+      last_seen_role: 'parent'
+    });
   });
 
   const inc1 = firebase.firestore.FieldValue.increment(1);
@@ -193,6 +202,7 @@ async function seedBrowserSchool() {
 
   const adminS1 = testEnv.authenticatedContext('admin_s1').firestore();
   const teacherS1 = testEnv.authenticatedContext('teacher_s1').firestore();
+  const staffS1 = testEnv.authenticatedContext('staff_s1').firestore();
   const adminS2 = testEnv.authenticatedContext('admin_s2').firestore();
   const saDb = testEnv.authenticatedContext('cq647u1GfCXISzf7XMw8pxH76I72').firestore();
   const strangerDb = testEnv.authenticatedContext('stranger_uid').firestore();
@@ -215,6 +225,70 @@ async function seedBrowserSchool() {
         logins_teacher: inc1,
         last_seen_at: srvTs,
         last_seen_role: 'teacher'
+      }, { merge: true })
+    );
+  });
+
+  await test('1.2b: Role mismatch (teacher->logins_admin, admin->logins_teacher) & client logins_parent DENIED', async () => {
+    // Teacher tries to increment logins_admin (with either role label)
+    await assertFails(
+      teacherS1.doc(`tenant_data/school_alpha/usage_daily/${todayIst}`).set({
+        logins_admin: inc1,
+        last_seen_at: srvTs,
+        last_seen_role: 'admin'
+      }, { merge: true })
+    );
+    await assertFails(
+      teacherS1.doc(`tenant_data/school_alpha/usage_daily/${todayIst}`).set({
+        logins_admin: inc1,
+        last_seen_at: srvTs,
+        last_seen_role: 'teacher'
+      }, { merge: true })
+    );
+    // Admin tries to increment logins_teacher
+    await assertFails(
+      adminS1.doc(`tenant_data/school_alpha/usage_daily/${todayIst}`).set({
+        logins_teacher: inc1,
+        last_seen_at: srvTs,
+        last_seen_role: 'admin'
+      }, { merge: true })
+    );
+    // Client attempts to write logins_parent (create & update)
+    await assertFails(
+      adminS1.doc('tenant_data/school_alpha/usage_daily/2026-11-29').set({
+        logins_parent: inc1,
+        last_seen_at: srvTs,
+        last_seen_role: 'parent'
+      }, { merge: true })
+    );
+    await assertFails(
+      teacherS1.doc('tenant_data/school_alpha/usage_daily/2026-11-28').set({
+        logins_parent: inc1,
+        last_seen_at: srvTs,
+        last_seen_role: 'parent'
+      }, { merge: true })
+    );
+    // Staff role increments logins_staff (allowed) and fails logins_admin (denied)
+    await assertSucceeds(
+      staffS1.doc('tenant_data/school_alpha/usage_daily/2026-11-27').set({
+        logins_staff: inc1,
+        last_seen_at: srvTs,
+        last_seen_role: 'staff'
+      }, { merge: true })
+    );
+    await assertFails(
+      staffS1.doc('tenant_data/school_alpha/usage_daily/2026-11-27').set({
+        logins_admin: inc1,
+        last_seen_at: srvTs,
+        last_seen_role: 'admin'
+      }, { merge: true })
+    );
+    // Admin updates existing doc that already has Admin SDK logins_parent=2
+    await assertSucceeds(
+      adminS1.doc('tenant_data/school_alpha/usage_daily/2026-11-28').set({
+        logins_admin: inc1,
+        last_seen_at: srvTs,
+        last_seen_role: 'admin'
       }, { merge: true })
     );
   });
@@ -295,15 +369,44 @@ async function seedBrowserSchool() {
     assert.strictEqual(computeHealthStatus({ lastActivityAt: new Date(fixedNow).toISOString() }, { is_test: true }, fixedNow).status, 'test');
   });
 
-  await test('5.2: findDuplicateSchoolGroups & computeWhatStopped', async () => {
+  await test('5.2: findDuplicateSchoolGroups (same_tenant vs same_metadata) & computeWhatStopped', async () => {
     const dups = findDuplicateSchoolGroups([
-      { school_id: 's1', school_name: 'Sunrise Academy', phone: '+91 98765-43210', email: 'a@b.in' },
-      { school_id: 's2', school_name: 'sunrise academy!', phone: '1234567890', email: 'x@y.in' },
-      { school_id: 's3', school_name: 'Unique Public School', phone: '9876543210', email: 'u@p.in' }
+      { doc_id: 'gw_1', school_id: 'gw_tenant', school_name: 'Greenwood School', subdomain: 'greenwood', phone: '+91 98351 24680', email: 'gw@x.in' },
+      { doc_id: 'gw_2', school_id: 'gw_tenant', school_name: 'Greenwood School', subdomain: 'svm-bokaro', phone: '+91 98351 24680', email: 'gw@x.in' },
+      { doc_id: 's1', school_id: 'tenant_s1', school_name: 'Sunrise Academy', subdomain: 'sunrise1', phone: '+91 98765-43210', email: 'a@b.in' },
+      { doc_id: 's2', school_id: 'tenant_s2', school_name: 'sunrise academy!', subdomain: 'sunrise2', phone: '1234567890', email: 'x@y.in' }
     ]);
-    assert.ok(dups.length >= 2, 'Should detect normalized name & phone duplicates');
+    const sameTenant = dups.find(d => d.type === 'same_tenant');
+    assert.ok(sameTenant, 'Should detect same-tenant duplicate');
+    assert.strictEqual(sameTenant.reason, 'Same data — duplicate entry');
+    const sameMeta = dups.find(d => d.type === 'same_metadata');
+    assert.ok(sameMeta, 'Should detect same-name different-tenant duplicate');
+    assert.ok(sameMeta.reason.includes('different data'));
     const reason = computeWhatStopped({ lastFeeAt: new Date(fixedNow - 6 * DAY_MS).toISOString(), fees7dCount: 0, logins7d: 2 }, fixedNow);
     assert.ok(reason.includes('Fee entries stopped'), 'Expected fee-stopped reason, got: ' + reason);
+  });
+
+  await test('5.3: summarizeFeeTransactions excludes charges, voided txns, reversals, and classifies logs', async () => {
+    const curDay = '2026-12-06';
+    const sumChargesOnly = summarizeFeeTransactions([
+      { id: 'd1', type: 'due', amount: 2500, date: '2026-12-02' }
+    ], curDay);
+    assert.strictEqual(sumChargesOnly.fees30dCount, 0);
+    assert.strictEqual(sumChargesOnly.fees30dAmount, 0);
+
+    const sumMixed = summarizeFeeTransactions([
+      { id: 'd1', type: 'due', amount: 5000, date: '2026-12-02' },
+      { id: 'p1', type: 'payment', amount: 1800, grossAmount: 2000, discount: 200, date: '2026-12-03' },
+      { id: 'p2', type: 'payment', amount: 900, isVoided: true, date: '2026-12-03' },
+      { id: 'p3', type: 'payment', amount: 1100, date: '2026-11-20' },
+      { id: 'r3', type: 'payment', amount: -1100, isReversal: true, originalTxnId: 'p3', date: '2026-11-25' }
+    ], curDay);
+    assert.strictEqual(sumMixed.fees30dCount, 1);
+    assert.strictEqual(sumMixed.fees30dAmount, 1800);
+
+    assert.strictEqual(classifyFeeLogKind({ feeHeadName: 'Payment (Cash)' }), 'Payment');
+    assert.strictEqual(classifyFeeLogKind({ feeHeadName: 'Void / Reversal' }), 'Void');
+    assert.strictEqual(classifyFeeLogKind({ feeHeadName: 'Monthly Tuition Fee - December 2026' }), 'Charge added');
   });
 
   // ── GROUP 7: MOCK_SEED_IDS Filter ────────────────────────────────────────
@@ -337,7 +440,11 @@ async function seedBrowserSchool() {
 
   const server = await startServer();
 
-  // Seed additional pulse school for api/sa-pulse tests
+  // Seed additional pulse schools for api/sa-pulse tests (restructured, 150-payment no-cap, charge-only, legacy, same-tenant duplicate)
+  const curYr = todayIst.slice(0, 4);
+  const curMo = todayIst.slice(5, 7);
+
+  // 1) Active restructured school with 1 payment + 1 charge + 1 voided/reversed in fees_years
   await db.collection('schools').doc('school_pulse_api').set({
     school_id: 'school_pulse_api',
     school_name: 'Pulse API Model School',
@@ -348,7 +455,9 @@ async function seedBrowserSchool() {
     email: 'pulse@school.in',
     admin_name: 'Principal Meera'
   });
-  await db.collection('tenant_data').doc('school_pulse_api').set({ settings: { schoolName: 'Pulse API Model School' } });
+  await db.collection('tenant_data').doc('school_pulse_api').set({
+    settings: { schoolName: 'Pulse API Model School', restructured: true, storageVersion: 2 }
+  });
   const yesterdayIst = shiftIstDateString(todayIst, -1);
   await db.collection('tenant_data').doc('school_pulse_api').collection('usage_daily').doc(todayIst).set({
     logins_admin: 2,
@@ -361,13 +470,28 @@ async function seedBrowserSchool() {
     last_seen_at: admin.firestore.FieldValue.serverTimestamp(),
     last_seen_role: 'parent'
   });
+  await db.collection('tenant_data').doc('school_pulse_api').collection('fees_years').doc(curYr).collection('months').doc(curMo).set({
+    transactions: [
+      { id: 'due_charge_1', type: 'due', amount: 1600, date: todayIst, timestamp: new Date().toISOString() },
+      { id: 'pay_ok_1', type: 'payment', amount: 2500, grossAmount: 2700, discount: 200, date: todayIst, timestamp: new Date().toISOString() },
+      { id: 'pay_void_1', type: 'payment', amount: 900, isVoided: true, date: todayIst, timestamp: new Date().toISOString() },
+      { id: 'rev_1', type: 'payment', amount: -900, isReversal: true, originalTxnId: 'pay_void_1', date: todayIst, timestamp: new Date().toISOString() }
+    ]
+  });
   await db.collection('tenant_data').doc('school_pulse_api').collection('fee_activity_logs').doc('flog_1').set({
     timestamp: new Date().toISOString(),
-    action: 'payment',
+    feeHeadName: 'Payment (Cash)',
     amount: 2500,
     studentName: 'Kabir Das',
     receiptNo: 'PA/001',
-    actor: 'Admin'
+    addedBy: 'Admin'
+  });
+  await db.collection('tenant_data').doc('school_pulse_api').collection('fee_activity_logs').doc('flog_charge').set({
+    timestamp: new Date(Date.now() - 60000).toISOString(),
+    feeHeadName: 'Tuition Fee',
+    amount: 1600,
+    studentName: 'Kabir Das',
+    addedBy: 'Admin'
   });
   await db.collection('tenant_data').doc('school_pulse_api').collection('students').doc('ps_1').set({
     id: 'ps_1',
@@ -387,22 +511,93 @@ async function seedBrowserSchool() {
     isMigrated: true
   });
 
+  // 2) Same-tenant alias doc pointing to school_pulse_api (must count once in summary!)
+  await db.collection('schools').doc('school_pulse_api_alias').set({
+    school_id: 'school_pulse_api',
+    school_name: 'Pulse API Model School',
+    subdomain: 'pulse-alias',
+    plan: 'Premium',
+    status: 'Active'
+  });
+
+  // 3) Charge-only month tenant (must return ₹0 / 0 txns despite charges & charge logs)
+  await db.collection('schools').doc('school_charge_only').set({
+    school_id: 'school_charge_only',
+    school_name: 'Charge Only School',
+    subdomain: 'charge-only',
+    status: 'Active'
+  });
+  await db.collection('tenant_data').doc('school_charge_only').set({
+    settings: { schoolName: 'Charge Only School', restructured: true, storageVersion: 2 }
+  });
+  await db.collection('tenant_data').doc('school_charge_only').collection('fees_years').doc(curYr).collection('months').doc(curMo).set({
+    transactions: [
+      { id: 'c1', type: 'due', amount: 5000, date: todayIst },
+      { id: 'c2', type: 'due', amount: 3000, date: todayIst }
+    ]
+  });
+  await db.collection('tenant_data').doc('school_charge_only').collection('fee_activity_logs').doc('cl_1').set({
+    timestamp: new Date().toISOString(),
+    feeHeadName: 'Monthly Tuition Fee - December 2026',
+    amount: 5000,
+    studentName: 'Test Student'
+  });
+
+  // 4) 150-payment school in last 30 days (verifies NO 100-row cap)
+  await db.collection('schools').doc('school_150_pay').set({
+    school_id: 'school_150_pay',
+    school_name: 'High Volume School',
+    subdomain: 'high-vol',
+    status: 'Active'
+  });
+  await db.collection('tenant_data').doc('school_150_pay').set({
+    settings: { schoolName: 'High Volume School', restructured: true, storageVersion: 2 }
+  });
+  const txns150 = [];
+  for (let idx = 0; idx < 150; idx++) {
+    txns150.push({ id: `p_${idx}`, type: 'payment', amount: 100, date: shiftIstDateString(todayIst, -(idx % 10)), timestamp: new Date().toISOString() });
+  }
+  await db.collection('tenant_data').doc('school_150_pay').collection('fees_years').doc(curYr).collection('months').doc(curMo).set({
+    transactions: txns150
+  });
+
+  // 5) Legacy non-restructured school (root tenant_data.fees array)
+  await db.collection('schools').doc('school_legacy_v1').set({
+    school_id: 'school_legacy_v1',
+    school_name: 'Legacy Non-Restructured School',
+    subdomain: 'legacy-v1',
+    status: 'Active'
+  });
+  await db.collection('tenant_data').doc('school_legacy_v1').set({
+    settings: { schoolName: 'Legacy Non-Restructured School', restructured: false, storageVersion: 1 },
+    fees: [
+      { id: 'ld1', type: 'due', amount: 4000, date: todayIst },
+      { id: 'lp1', type: 'payment', amount: 1750, date: todayIst },
+      { id: 'lp2', type: 'payment', amount: 2250, date: shiftIstDateString(todayIst, -3) }
+    ]
+  });
+
   console.log('\n=== 6. api/sa-pulse.js Endpoint ===');
   await test('6.1: Returns 403 for non-SA / unauthenticated caller', async () => {
     const res = await fetch(`http://localhost:${TEST_PORT}/api/sa-pulse`);
     assert.strictEqual(res.status, 403);
   });
 
-  await test('6.2: Returns 200 and accurate pulse summary + school drilldown for SA caller', async () => {
+  await test('6.2: Returns 200, excludes charges/voids, handles 150 txns, legacy schools & same-tenant dedup', async () => {
     const res = await fetch(`http://localhost:${TEST_PORT}/api/sa-pulse?refresh=1`, {
       headers: { 'x-test-super-admin': 'true' }
     });
     assert.strictEqual(res.status, 200);
     const data = await res.json();
     assert.strictEqual(data.success, true);
-    assert.ok(data.summary && typeof data.summary.total === 'number', 'Summary must exist');
-    assert.ok(Array.isArray(data.schools), 'schools array must exist');
-    const hit = data.schools.find(s => s.school_id === 'school_pulse_api');
+
+    // 5 school docs across 4 unique tenants + TEST_SCHOOL = 5 unique tenants (vs 6 docs)
+    const nonDupCount = data.schools.filter(s => !s.archived && !s.isDuplicateAlias).length;
+    assert.strictEqual(data.summary.total, nonDupCount, 'Summary total must count duplicate same-tenant entries ONCE');
+    const sameTenantDup = (data.duplicates || []).find(d => d.type === 'same_tenant' && d.tenantId === 'school_pulse_api');
+    assert.ok(sameTenantDup && sameTenantDup.reason === 'Same data — duplicate entry', 'Must report Same data — duplicate entry');
+
+    const hit = data.schools.find(s => s.doc_id === 'school_pulse_api');
     assert.ok(hit, 'Seeded pulse school must be present');
     assert.strictEqual(hit.health, 'active');
     assert.strictEqual(hit.logins7d, 9);
@@ -412,15 +607,31 @@ async function seedBrowserSchool() {
     assert.strictEqual(hit.admissions30d, 1);
     assert.strictEqual(hit.storageKB, 128.4);
 
-    // Drill-down check
+    // Charge-only school must be ₹0 / 0 txns
+    const chHit = data.schools.find(s => s.school_id === 'school_charge_only');
+    assert.strictEqual(chHit.fees30dCount, 0);
+    assert.strictEqual(chHit.fees30dAmount, 0);
+
+    // 150-payment school must count all 150 = 15000 (no 100-row cap)
+    const p150 = data.schools.find(s => s.school_id === 'school_150_pay');
+    assert.strictEqual(p150.fees30dCount, 150);
+    assert.strictEqual(p150.fees30dAmount, 15000);
+
+    // Legacy v1 school must read root fees array accurately
+    const leg = data.schools.find(s => s.school_id === 'school_legacy_v1');
+    assert.strictEqual(leg.fees30dCount, 2);
+    assert.strictEqual(leg.fees30dAmount, 4000);
+
+    // Drill-down check: daily30 and fee log kind labels
     const dRes = await fetch(`http://localhost:${TEST_PORT}/api/sa-pulse?schoolId=school_pulse_api&refresh=1`, {
       headers: { 'x-test-super-admin': 'true' }
     });
     assert.strictEqual(dRes.status, 200);
     const dData = await dRes.json();
     assert.strictEqual(dData.school.daily30.length, 30);
-    assert.strictEqual(dData.school.recentFeeLogs.length, 1);
-    assert.strictEqual(dData.school.recentFeeLogs[0].studentName, 'Kabir Das');
+    assert.strictEqual(dData.school.recentFeeLogs.length, 2);
+    assert.strictEqual(dData.school.recentFeeLogs[0].kind, 'Payment');
+    assert.strictEqual(dData.school.recentFeeLogs[1].kind, 'Charge added');
   });
 
   console.log('\n=== 2, 3, 4. Client Tracking, Impersonation & Fee Resilience (Playwright) ===');

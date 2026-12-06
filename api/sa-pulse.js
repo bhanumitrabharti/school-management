@@ -3,12 +3,15 @@
 /**
  * GET /api/sa-pulse (CommonJS)
  * Server-side Super Admin "School Pulse" aggregator:
- * - Aggregates bounded per-school activity signals across usage_daily,
- *   fee_activity_logs (or fees_years fallback), students, attendance_months,
- *   exam_audit_log, and platform_health.
- * - Caches full dashboard results in-memory for 5 minutes (?refresh=1 bypasses).
- * - Optional ?schoolId=<id> returns full 30-day breakdown & last 10 fee logs for
- *   the read-only Super Admin school drill-down drawer.
+ * - Fee totals (7d / 30d) & daily fee strip come strictly from authoritative transactions
+ *   in fees_years/{yr}/months/{mo} (current + previous IST months, handling Jan -> prev year)
+ *   for restructured/v2 schools, and root tenant_data.fees for non-restructured/legacy schools.
+ * - Counts ONLY valid net payments (type === 'payment', not voided, not reversal, not referenced
+ *   by a reversal's originalTxnId / reversedTxnId).
+ * - fee_activity_logs is used strictly for the drill-down "Last 10 Fee Activity Logs" with explicit
+ *   kind ('Payment' / 'Charge added' / 'Void').
+ * - Deduplicates same-tenant `schools` entries in health cards / totals and labels them
+ *   "Same data — duplicate entry" in duplicates.
  */
 
 const { getFirebaseAdmin, getDb } = require('./_lib/firebase-admin');
@@ -19,6 +22,8 @@ const {
   maxTimestampMs,
   computeHealthStatus,
   computeWhatStopped,
+  classifyFeeLogKind,
+  summarizeFeeTransactions,
   findDuplicateSchoolGroups
 } = require('./_lib/pulse-utils');
 
@@ -82,24 +87,128 @@ async function verifySuperAdminRequest(req, adm) {
   }
 }
 
-function isPositiveFeeEntry(entry) {
-  if (!entry || entry.isVoided === true) return false;
-  const act = String(entry.action || entry.type || '').toLowerCase();
-  if (act.includes('void') || act.includes('revers') || act.includes('delete') || act.includes('cancel')) {
-    return false;
+function getWindowYearMonths(todayStr, start30Str) {
+  const curYM = todayStr.slice(0, 7);
+  const startYM = start30Str.slice(0, 7);
+  const [y, m] = curYM.split('-').map(Number);
+  const prevY = m === 1 ? y - 1 : y;
+  const prevM = m === 1 ? 12 : m - 1;
+  const prevYM = `${prevY}-${String(prevM).padStart(2, '0')}`;
+
+  const yms = [curYM];
+  if (!yms.includes(prevYM)) yms.push(prevYM);
+  if (!yms.includes(startYM)) yms.push(startYM);
+  return yms.map(ym => ({ ym, year: ym.slice(0, 4), month: ym.slice(5, 7) }));
+}
+
+async function loadAuthoritativeFeeTxns(tenantRef, tenantData, todayStr, start30Str) {
+  const settings = (tenantData && tenantData.settings) || {};
+  const isRestructured = (
+    settings.restructured === true ||
+    (tenantData && tenantData.restructured === true) ||
+    Number(settings.storageVersion || 0) >= 2 ||
+    Number((tenantData && tenantData.storageVersion) || 0) >= 2
+  );
+
+  const rootFees = (tenantData && Array.isArray(tenantData.fees)) ? tenantData.fees : [];
+  if (!isRestructured) {
+    // Non-restructured legacy schools keep authoritative fees in tenant_data/{id}.fees
+    if (rootFees.length > 0) {
+      return { txns: rootFees, isRestructured: false };
+    }
   }
-  const amt = Number(entry.amountPaid !== undefined ? entry.amountPaid : entry.amount);
-  return !isNaN(amt) && amt > 0;
+
+  // Restructured (or empty-root fallback): read authoritative month docs covering last 30 IST days
+  const windowYMs = getWindowYearMonths(todayStr, start30Str);
+  const yearsSeen = new Set();
+  const txns = [];
+  let anySubDocFound = false;
+
+  const monthSnaps = await Promise.all(
+    windowYMs.map(({ year, month }) => {
+      yearsSeen.add(year);
+      return tenantRef.collection('fees_years').doc(year).collection('months').doc(month).get().catch(() => null);
+    })
+  );
+
+  monthSnaps.forEach(mSnap => {
+    if (mSnap && mSnap.exists) {
+      anySubDocFound = true;
+      const d = mSnap.data() || {};
+      if (Array.isArray(d.transactions)) {
+        for (const t of d.transactions) txns.push(t);
+      }
+    }
+  });
+
+  // Backward-compatible un-sharded fees_years/{year} doc (if month docs absent)
+  if (!anySubDocFound) {
+    const yearSnaps = await Promise.all(
+      Array.from(yearsSeen).map(yr => tenantRef.collection('fees_years').doc(yr).get().catch(() => null))
+    );
+    yearSnaps.forEach(ySnap => {
+      if (ySnap && ySnap.exists) {
+        anySubDocFound = true;
+        const d = ySnap.data() || {};
+        if (Array.isArray(d.transactions)) {
+          for (const t of d.transactions) txns.push(t);
+        }
+      }
+    });
+  }
+
+  // Fallback to root fees array if no subcollection docs existed
+  if (!anySubDocFound && rootFees.length > 0) {
+    return { txns: rootFees, isRestructured };
+  }
+
+  return { txns, isRestructured };
 }
 
-function getEntryAmount(entry) {
-  if (!entry) return 0;
-  const amt = Number(entry.amountPaid !== undefined ? entry.amountPaid : entry.amount);
-  return isNaN(amt) ? 0 : amt;
+/**
+ * When no payment transaction was found inside the current/previous month docs (e.g. SVM last paid 2+ months ago),
+ * discover the most recent historical payment across fees_years/{yr}/months/{mo} (via listDocuments for phantom parents).
+ */
+async function findLatestHistoricalPaymentMs(tenantRef, tenantData, isRestructured, todayStr) {
+  try {
+    const fyRefs = await tenantRef.collection('fees_years').listDocuments();
+    const validYears = fyRefs
+      .map(r => r.id)
+      .filter(id => /^\d{4}$/.test(id) && id >= '2020')
+      .sort((a, b) => b.localeCompare(a));
+
+    for (const yr of validYears) {
+      const mRefs = await tenantRef.collection('fees_years').doc(yr).collection('months').listDocuments();
+      const sortedMonths = mRefs.map(r => r.id).sort((a, b) => b.localeCompare(a));
+      for (const mo of sortedMonths) {
+        const mSnap = await tenantRef.collection('fees_years').doc(yr).collection('months').doc(mo).get().catch(() => null);
+        if (mSnap && mSnap.exists) {
+          const txns = (mSnap.data() && mSnap.data().transactions) || [];
+          const summary = summarizeFeeTransactions(txns, todayStr);
+          if (summary.lastFeeMs !== null) {
+            return summary.lastFeeMs;
+          }
+        }
+      }
+      const yrDoc = await tenantRef.collection('fees_years').doc(yr).get().catch(() => null);
+      if (yrDoc && yrDoc.exists) {
+        const txns = (yrDoc.data() && yrDoc.data().transactions) || [];
+        const summary = summarizeFeeTransactions(txns, todayStr);
+        if (summary.lastFeeMs !== null) {
+          return summary.lastFeeMs;
+        }
+      }
+    }
+  } catch (_) {}
+
+  if (!isRestructured && tenantData && Array.isArray(tenantData.fees)) {
+    const summary = summarizeFeeTransactions(tenantData.fees, todayStr);
+    if (summary.lastFeeMs !== null) return summary.lastFeeMs;
+  }
+  return null;
 }
 
-async function computeSchoolPulse(db, adm, schoolDoc, platformHealthData, includeDetails, nowMs) {
-  const schoolId = schoolDoc.school_id || schoolDoc.id;
+async function computeTenantMetrics(db, adm, tenantId, platformHealthData, nowMs) {
   const todayStr = getIstDateString(nowMs);
   const start60Str = shiftIstDateString(todayStr, -59);
   const start30Str = shiftIstDateString(todayStr, -29);
@@ -107,28 +216,10 @@ async function computeSchoolPulse(db, adm, schoolDoc, platformHealthData, includ
   const start30Iso = new Date(nowMs - 30 * 86400 * 1000).toISOString();
   const FieldPath = adm.firestore.FieldPath;
 
-  const tenantRef = db.collection('tenant_data').doc(schoolId);
+  const tenantRef = db.collection('tenant_data').doc(tenantId);
 
-  // Build initial 30-day calendar skeleton (oldest -> newest)
-  const dailyMap = new Map();
-  const dailyKeys = [];
-  for (let i = 29; i >= 0; i--) {
-    const dStr = shiftIstDateString(todayStr, -i);
-    dailyKeys.push(dStr);
-    dailyMap.set(dStr, {
-      date: dStr,
-      logins_admin: 0,
-      logins_teacher: 0,
-      logins_parent: 0,
-      logins_staff: 0,
-      totalLogins: 0,
-      feeCount: 0,
-      feeAmount: 0
-    });
-  }
-
-  // Run independent bounded reads in parallel
   const [
+    tenantDocSnap,
     usageSnap,
     feeLogSnap,
     studentCountSnap,
@@ -136,6 +227,7 @@ async function computeSchoolPulse(db, adm, schoolDoc, platformHealthData, includ
     attMonthSnap,
     examAuditSnap
   ] = await Promise.all([
+    tenantRef.get().catch(() => null),
     tenantRef.collection('usage_daily')
       .where(FieldPath.documentId(), '>=', start60Str)
       .where(FieldPath.documentId(), '<=', todayStr)
@@ -143,7 +235,7 @@ async function computeSchoolPulse(db, adm, schoolDoc, platformHealthData, includ
       .catch(() => null),
     tenantRef.collection('fee_activity_logs')
       .orderBy('timestamp', 'desc')
-      .limit(100)
+      .limit(10)
       .get()
       .catch(() => null),
     tenantRef.collection('students')
@@ -172,6 +264,26 @@ async function computeSchoolPulse(db, adm, schoolDoc, platformHealthData, includ
         }
       })
   ]);
+
+  const tenantData = (tenantDocSnap && tenantDocSnap.exists) ? (tenantDocSnap.data() || {}) : {};
+
+  // Build 30-day calendar skeleton (oldest -> newest)
+  const dailyMap = new Map();
+  const dailyKeys = [];
+  for (let i = 29; i >= 0; i--) {
+    const dStr = shiftIstDateString(todayStr, -i);
+    dailyKeys.push(dStr);
+    dailyMap.set(dStr, {
+      date: dStr,
+      logins_admin: 0,
+      logins_teacher: 0,
+      logins_parent: 0,
+      logins_staff: 0,
+      totalLogins: 0,
+      feeCount: 0,
+      feeAmount: 0
+    });
+  }
 
   // 1. Parse usage_daily
   let logins7d = 0;
@@ -224,113 +336,55 @@ async function computeSchoolPulse(db, adm, schoolDoc, platformHealthData, includ
     });
   }
 
-  // 2. Parse fee_activity_logs (with fees_years fallback if empty)
-  let feeRecords = [];
+  // 2. Authoritative Fee Collections from Transactions (NO log summing, NO 100-row cap)
+  const { txns: authTxns, isRestructured } = await loadAuthoritativeFeeTxns(tenantRef, tenantData, todayStr, start30Str);
+  const feeSummary = summarizeFeeTransactions(authTxns, todayStr);
+
+  feeSummary.dailyFeesMap.forEach((vals, dStr) => {
+    if (dailyMap.has(dStr)) {
+      const slot = dailyMap.get(dStr);
+      slot.feeCount = vals.count;
+      slot.feeAmount = vals.amount;
+    }
+  });
+
+  // Drill-down ONLY: recent 10 fee_activity_logs entries with derived kind
+  const recentFeeLogs = [];
+  let latestLogTsMs = null;
   if (feeLogSnap && !feeLogSnap.empty) {
     feeLogSnap.forEach(docSnap => {
       const d = docSnap.data() || {};
-      feeRecords.push({
+      const kind = classifyFeeLogKind(d);
+      const tsMs = parseAnyTimestampMs(d.timestamp || d.date);
+      if (tsMs !== null && (latestLogTsMs === null || tsMs > latestLogTsMs)) {
+        latestLogTsMs = tsMs;
+      }
+      recentFeeLogs.push({
         id: docSnap.id,
+        kind,
         timestamp: d.timestamp || d.date || null,
         date: d.date || null,
-        action: d.action || d.type || 'payment',
-        type: d.type || '',
-        isVoided: d.isVoided === true,
+        feeHeadName: d.feeHeadName || '',
+        action: d.action || d.type || kind,
         amount: d.amount !== undefined ? d.amount : d.amountPaid,
         studentName: d.studentName || d.student || '',
         studentId: d.studentId || '',
         receiptNo: d.receiptNo || '',
-        actor: d.actor || d.collectedBy || d.performedBy || 'Admin'
+        actor: d.addedBy || d.actor || d.collectedBy || d.performedBy || 'Admin'
       });
     });
-  } else {
-    // Fallback to fees_years if fee_activity_logs has no docs
-    const currentYear = todayStr.slice(0, 4);
-    const prevYear = String(Number(currentYear) - 1);
-    const tryYears = todayStr.slice(5, 7) === '01' ? [currentYear, prevYear] : [currentYear];
-    for (const yr of tryYears) {
-      try {
-        const monthsSnap = await tenantRef.collection('fees_years').doc(yr).collection('months').get();
-        if (monthsSnap && !monthsSnap.empty) {
-          monthsSnap.forEach(mSnap => {
-            const md = mSnap.data() || {};
-            if (Array.isArray(md.transactions)) {
-              for (const tx of md.transactions) {
-                feeRecords.push({
-                  id: tx.id || '',
-                  timestamp: tx.timestamp || tx.createdAt || tx.date || null,
-                  date: tx.date || null,
-                  action: tx.isVoided ? 'void' : 'payment',
-                  isVoided: tx.isVoided === true,
-                  amount: tx.amountPaid !== undefined ? tx.amountPaid : tx.amount,
-                  studentName: tx.studentName || '',
-                  studentId: tx.studentId || '',
-                  receiptNo: tx.receiptNo || '',
-                  actor: tx.collectedBy || 'Admin'
-                });
-              }
-            }
-          });
-        } else {
-          const legSnap = await tenantRef.collection('fees_years').doc(yr).get();
-          if (legSnap && legSnap.exists) {
-            const ld = legSnap.data() || {};
-            if (Array.isArray(ld.transactions)) {
-              for (const tx of ld.transactions) {
-                feeRecords.push({
-                  id: tx.id || '',
-                  timestamp: tx.timestamp || tx.createdAt || tx.date || null,
-                  date: tx.date || null,
-                  action: tx.isVoided ? 'void' : 'payment',
-                  isVoided: tx.isVoided === true,
-                  amount: tx.amountPaid !== undefined ? tx.amountPaid : tx.amount,
-                  studentName: tx.studentName || '',
-                  studentId: tx.studentId || '',
-                  receiptNo: tx.receiptNo || '',
-                  actor: tx.collectedBy || 'Admin'
-                });
-              }
-            }
-          }
-        }
-      } catch (_) {}
-    }
-    feeRecords.sort((a, b) => (parseAnyTimestampMs(b.timestamp || b.date) || 0) - (parseAnyTimestampMs(a.timestamp || a.date) || 0));
   }
 
-  let fees7dCount = 0;
-  let fees30dCount = 0;
-  let fees7dAmount = 0;
-  let fees30dAmount = 0;
-  let lastFeeMs = null;
-
-  for (const item of feeRecords) {
-    const ms = parseAnyTimestampMs(item.timestamp || item.date);
-    if (ms !== null && (lastFeeMs === null || ms > lastFeeMs)) {
-      lastFeeMs = ms;
-    }
-    const itemDateStr = item.date && /^\d{4}-\d{2}-\d{2}$/.test(String(item.date))
-      ? String(item.date)
-      : (ms !== null ? getIstDateString(ms) : '');
-    if (itemDateStr && isPositiveFeeEntry(item)) {
-      const amt = getEntryAmount(item);
-      if (itemDateStr >= start30Str && itemDateStr <= todayStr) {
-        fees30dCount++;
-        fees30dAmount += amt;
-        if (dailyMap.has(itemDateStr)) {
-          const slot = dailyMap.get(itemDateStr);
-          slot.feeCount += 1;
-          slot.feeAmount += amt;
-        }
-      }
-      if (itemDateStr >= start7Str && itemDateStr <= todayStr) {
-        fees7dCount++;
-        fees7dAmount += amt;
-      }
-    }
+  // lastFeeAt: most recent payment txn date (any month), fall back to latest log timestamp
+  let lastFeeMs = feeSummary.lastFeeMs;
+  if (lastFeeMs === null) {
+    lastFeeMs = await findLatestHistoricalPaymentMs(tenantRef, tenantData, isRestructured, todayStr);
+  }
+  if (lastFeeMs === null && latestLogTsMs !== null) {
+    lastFeeMs = latestLogTsMs;
   }
 
-  // 3. Students total count & optional 30d admissions
+  // 3. Students count & optional 30d admissions
   let studentsCount = studentCountSnap && studentCountSnap.data ? (studentCountSnap.data().count || 0) : 0;
   let admissions30d = null;
   let lastStudentMs = null;
@@ -350,20 +404,11 @@ async function computeSchoolPulse(db, adm, schoolDoc, platformHealthData, includ
       }
     }
   }
-  // Fallback to legacy root doc student count if subcollection returned 0 & root has unmigrated students
-  if (studentsCount === 0) {
-    try {
-      const rootDoc = await tenantRef.get();
-      if (rootDoc && rootDoc.exists) {
-        const rd = rootDoc.data() || {};
-        if (Array.isArray(rd.students) && rd.students.length > 0) {
-          studentsCount = rd.students.length;
-        }
-      }
-    } catch (_) {}
+  if (studentsCount === 0 && Array.isArray(tenantData.students) && tenantData.students.length > 0) {
+    studentsCount = tenantData.students.length;
   }
 
-  // 4. Attendance latest timestamp (handles both parent doc and v2 classes subcollection)
+  // 4. Attendance latest timestamp
   let lastAttendanceMs = null;
   if (attMonthSnap && !attMonthSnap.empty) {
     const aDoc = attMonthSnap.docs[0];
@@ -398,7 +443,6 @@ async function computeSchoolPulse(db, adm, schoolDoc, platformHealthData, includ
     });
   }
 
-  // Build combined signal times and health verdict
   const lastActivityMs = maxTimestampMs([lastLoginMs, lastFeeMs, lastAttendanceMs, lastExamMs, lastStudentMs]);
   const rawSignals = {
     lastActivityAt: lastActivityMs ? new Date(lastActivityMs).toISOString() : null,
@@ -409,24 +453,51 @@ async function computeSchoolPulse(db, adm, schoolDoc, platformHealthData, includ
     lastExamAt: lastExamMs ? new Date(lastExamMs).toISOString() : null,
     lastStudentAt: lastStudentMs ? new Date(lastStudentMs).toISOString() : null,
     logins7d,
-    fees7dCount
+    fees7dCount: feeSummary.fees7dCount
   };
 
-  const healthObj = computeHealthStatus(rawSignals, schoolDoc, nowMs);
-  const whatStopped = computeWhatStopped(rawSignals, nowMs);
-
-  // Storage health (from platform_health/{schoolId} — never fake '0 MB')
   const ph = platformHealthData || {};
   const storageKB = typeof ph.rootSizeKB === 'number' ? ph.rootSizeKB : null;
 
-  // Admin/contact metadata from schools/{schoolId}
-  const summaryItem = {
-    school_id: schoolId,
-    school_name: schoolDoc.school_name || schoolDoc.name || schoolId,
+  return {
+    tenantId,
+    rawSignals,
+    logins7d,
+    logins30d,
+    logins60d,
+    roleSplit7d,
+    roleSplit30d,
+    fees7dCount: feeSummary.fees7dCount,
+    fees7dAmount: feeSummary.fees7dAmount,
+    fees30dCount: feeSummary.fees30dCount,
+    fees30dAmount: feeSummary.fees30dAmount,
+    studentsCount,
+    admissions30d,
+    storageKB,
+    pctOf1MB: typeof ph.pctOf1MB === 'number' ? ph.pctOf1MB : null,
+    storageVersion: ph.storageVersion || null,
+    isMigrated: typeof ph.isMigrated === 'boolean' ? ph.isMigrated : null,
+    storageCheckedAt: ph.checkedAt || null,
+    daily30: dailyKeys.map(k => dailyMap.get(k)),
+    recentFeeLogs
+  };
+}
+
+function projectSchoolPulse(schoolDoc, tenantMetrics, canonicalDocId, includeDetails, nowMs) {
+  const healthObj = computeHealthStatus(tenantMetrics.rawSignals, schoolDoc, nowMs);
+  const whatStopped = computeWhatStopped(tenantMetrics.rawSignals, nowMs);
+
+  const item = {
+    doc_id: schoolDoc.doc_id || schoolDoc.id,
+    school_id: tenantMetrics.tenantId,
+    isDuplicateAlias: (schoolDoc.doc_id || schoolDoc.id) !== canonicalDocId,
+    canonical_doc_id: canonicalDocId,
+    school_name: schoolDoc.school_name || schoolDoc.name || tenantMetrics.tenantId,
     subdomain: schoolDoc.subdomain || '',
     plan: schoolDoc.plan || '',
     status: schoolDoc.status || 'Active',
     is_test: schoolDoc.is_test === true,
+    archived: schoolDoc.archived === true,
     phone: schoolDoc.phone || schoolDoc.admin_phone || '',
     email: schoolDoc.email || schoolDoc.admin_email || '',
     admin_name: schoolDoc.admin_name || schoolDoc.principal_name || schoolDoc.contact_name || '',
@@ -436,59 +507,36 @@ async function computeSchoolPulse(db, adm, schoolDoc, platformHealthData, includ
     healthRank: healthObj.sortRank,
     daysSinceLastActivity: healthObj.daysSinceLastActivity,
     lastActivityAt: healthObj.lastActivityAt,
-    lastLoginAt: rawSignals.lastLoginAt,
-    lastLoginRole: lastLoginRole,
-    lastFeeAt: rawSignals.lastFeeAt,
-    lastAttendanceAt: rawSignals.lastAttendanceAt,
-    lastExamAt: rawSignals.lastExamAt,
-    logins7d,
-    logins30d,
-    logins60d,
-    roleSplit7d,
-    roleSplit30d,
-    fees7dCount,
-    fees7dAmount,
-    fees30dCount,
-    fees30dAmount,
-    studentsCount,
-    admissions30d,
+    lastLoginAt: tenantMetrics.rawSignals.lastLoginAt,
+    lastLoginRole: tenantMetrics.rawSignals.lastLoginRole,
+    lastFeeAt: tenantMetrics.rawSignals.lastFeeAt,
+    lastAttendanceAt: tenantMetrics.rawSignals.lastAttendanceAt,
+    lastExamAt: tenantMetrics.rawSignals.lastExamAt,
+    logins7d: tenantMetrics.logins7d,
+    logins30d: tenantMetrics.logins30d,
+    logins60d: tenantMetrics.logins60d,
+    roleSplit7d: tenantMetrics.roleSplit7d,
+    roleSplit30d: tenantMetrics.roleSplit30d,
+    fees7dCount: tenantMetrics.fees7dCount,
+    fees7dAmount: tenantMetrics.fees7dAmount,
+    fees30dCount: tenantMetrics.fees30dCount,
+    fees30dAmount: tenantMetrics.fees30dAmount,
+    studentsCount: tenantMetrics.studentsCount,
+    admissions30d: tenantMetrics.admissions30d,
     whatStopped,
-    storageKB,
-    pctOf1MB: typeof ph.pctOf1MB === 'number' ? ph.pctOf1MB : null,
-    storageVersion: ph.storageVersion || null,
-    isMigrated: typeof ph.isMigrated === 'boolean' ? ph.isMigrated : null,
-    storageCheckedAt: ph.checkedAt || null
+    storageKB: tenantMetrics.storageKB,
+    pctOf1MB: tenantMetrics.pctOf1MB,
+    storageVersion: tenantMetrics.storageVersion,
+    isMigrated: tenantMetrics.isMigrated,
+    storageCheckedAt: tenantMetrics.storageCheckedAt
   };
-
-  // Merge latest computed pulse snapshot into platform_health/{schoolId}.pulse
-  const pulseSnapshot = {
-    health: summaryItem.health,
-    daysSinceLastActivity: summaryItem.daysSinceLastActivity,
-    lastActivityAt: summaryItem.lastActivityAt,
-    logins7d,
-    logins30d,
-    fees7dCount,
-    fees30dCount,
-    fees30dAmount,
-    studentsCount,
-    admissions30d,
-    whatStopped,
-    computedAt: new Date(nowMs).toISOString()
-  };
-
-  db.collection('platform_health').doc(schoolId).set(
-    { schoolId, schoolName: summaryItem.school_name, pulse: pulseSnapshot },
-    { merge: true }
-  ).catch(err => {
-    console.warn('[api/sa-pulse] Failed to persist platform_health pulse for ' + schoolId + ':', err && err.message);
-  });
 
   if (includeDetails) {
-    summaryItem.daily30 = dailyKeys.map(k => dailyMap.get(k));
-    summaryItem.recentFeeLogs = feeRecords.slice(0, 10);
+    item.daily30 = tenantMetrics.daily30;
+    item.recentFeeLogs = tenantMetrics.recentFeeLogs;
   }
 
-  return summaryItem;
+  return item;
 }
 
 module.exports = async function handler(req, res) {
@@ -519,16 +567,22 @@ module.exports = async function handler(req, res) {
     }
 
     if (targetSchoolId) {
-      const [sSnap, phSnap] = await Promise.all([
-        db.collection('schools').doc(targetSchoolId).get(),
-        db.collection('platform_health').doc(targetSchoolId).get().catch(() => null)
-      ]);
+      let sSnap = await db.collection('schools').doc(targetSchoolId).get();
+      if (!sSnap.exists) {
+        const altSnap = await db.collection('schools').where('school_id', '==', targetSchoolId).limit(1).get();
+        if (!altSnap.empty) sSnap = altSnap.docs[0];
+      }
       if (!sSnap.exists) {
         return res.status(404).json({ error: 'School not found.' });
       }
-      const sData = Object.assign({ id: sSnap.id, school_id: sSnap.id }, sSnap.data() || {});
+      const raw = sSnap.data() || {};
+      const resolvedTenantId = raw.tenant_id || raw.tenantId || raw.school_id || sSnap.id;
+      const sData = Object.assign({}, raw, { doc_id: sSnap.id, id: sSnap.id, school_id: resolvedTenantId });
+      const phSnap = await db.collection('platform_health').doc(resolvedTenantId).get().catch(() => null);
       const phData = phSnap && phSnap.exists ? phSnap.data() : null;
-      const schoolPulse = await computeSchoolPulse(db, adm, sData, phData, true, nowMs);
+      const tMetrics = await computeTenantMetrics(db, adm, resolvedTenantId, phData, nowMs);
+      const schoolPulse = projectSchoolPulse(sData, tMetrics, sSnap.id, true, nowMs);
+
       const payload = {
         success: true,
         cached: false,
@@ -539,7 +593,7 @@ module.exports = async function handler(req, res) {
       return res.status(200).json(payload);
     }
 
-    // Load all registered schools & cached platform_health docs
+    // Load all schools & platform_health docs
     const [schoolsSnap, phCollSnap] = await Promise.all([
       db.collection('schools').get(),
       db.collection('platform_health').get().catch(() => null)
@@ -551,27 +605,74 @@ module.exports = async function handler(req, res) {
     }
 
     const schoolDocs = [];
+    const canonicalDocByTenant = new Map();
+
     schoolsSnap.forEach(docSnap => {
       const d = docSnap.data() || {};
-      schoolDocs.push(Object.assign({ id: docSnap.id, school_id: d.school_id || docSnap.id }, d));
+      const tenantId = d.tenant_id || d.tenantId || d.school_id || docSnap.id;
+      const entry = Object.assign({}, d, { doc_id: docSnap.id, id: docSnap.id, school_id: tenantId });
+      schoolDocs.push(entry);
+      if (d.archived !== true) {
+        if (!canonicalDocByTenant.has(tenantId) || docSnap.id === tenantId) {
+          canonicalDocByTenant.set(tenantId, docSnap.id);
+        }
+      }
     });
 
-    const results = await Promise.all(
-      schoolDocs.map(sd => computeSchoolPulse(db, adm, sd, phMap.get(sd.school_id) || null, false, nowMs))
+    // Compute metrics ONCE per unique tenantId
+    const uniqueTenants = Array.from(new Set(schoolDocs.map(s => s.school_id)));
+    const tenantMetricsMap = new Map();
+    await Promise.all(
+      uniqueTenants.map(async tid => {
+        const tm = await computeTenantMetrics(db, adm, tid, phMap.get(tid) || null, nowMs);
+        tenantMetricsMap.set(tid, tm);
+      })
     );
 
+    const results = schoolDocs.map(sd => {
+      const tm = tenantMetricsMap.get(sd.school_id);
+      const canonicalDocId = canonicalDocByTenant.get(sd.school_id) || sd.doc_id;
+      return projectSchoolPulse(sd, tm, canonicalDocId, false, nowMs);
+    });
+
+    // Persist platform_health/{tenantId}.pulse once per canonical non-archived tenant
+    for (const r of results) {
+      if (r.archived || r.isDuplicateAlias) continue;
+      const pulseSnapshot = {
+        health: r.health,
+        daysSinceLastActivity: r.daysSinceLastActivity,
+        lastActivityAt: r.lastActivityAt,
+        logins7d: r.logins7d,
+        logins30d: r.logins30d,
+        fees7dCount: r.fees7dCount,
+        fees30dCount: r.fees30dCount,
+        fees30dAmount: r.fees30dAmount,
+        studentsCount: r.studentsCount,
+        admissions30d: r.admissions30d,
+        whatStopped: r.whatStopped,
+        computedAt: new Date(nowMs).toISOString()
+      };
+      db.collection('platform_health').doc(r.school_id).set(
+        { schoolId: r.school_id, schoolName: r.school_name, pulse: pulseSnapshot },
+        { merge: true }
+      ).catch(() => {});
+    }
+
+    // Deduplicate same-tenant entries for health card counts & Call Today list
+    const nonArchivedUnique = results.filter(r => !r.archived && !r.isDuplicateAlias);
+
     const summary = {
-      total: results.length,
-      nonTestTotal: results.filter(r => r.health !== 'test').length,
-      active: results.filter(r => r.health === 'active').length,
-      slowing: results.filter(r => r.health === 'slowing').length,
-      at_risk: results.filter(r => r.health === 'at_risk').length,
-      dormant: results.filter(r => r.health === 'dormant').length,
-      test: results.filter(r => r.health === 'test').length
+      total: nonArchivedUnique.length,
+      nonTestTotal: nonArchivedUnique.filter(r => r.health !== 'test').length,
+      active: nonArchivedUnique.filter(r => r.health === 'active').length,
+      slowing: nonArchivedUnique.filter(r => r.health === 'slowing').length,
+      at_risk: nonArchivedUnique.filter(r => r.health === 'at_risk').length,
+      dormant: nonArchivedUnique.filter(r => r.health === 'dormant').length,
+      test: nonArchivedUnique.filter(r => r.health === 'test').length
     };
 
     const duplicates = findDuplicateSchoolGroups(results);
-    const callToday = results
+    const callToday = nonArchivedUnique
       .filter(r => r.health === 'slowing' || r.health === 'at_risk')
       .sort((a, b) => (b.studentsCount || 0) - (a.studentsCount || 0));
 

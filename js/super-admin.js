@@ -180,7 +180,7 @@ window.saAuth = auth;
                 
                 let schoolsList = [];
                 snapshot.forEach((docSnap) => {
-                    schoolsList.push(docSnap.data());
+                    schoolsList.push(Object.assign({ doc_id: docSnap.id }, docSnap.data()));
                 });
 
                 if (schoolsList.length === 0) {
@@ -360,7 +360,11 @@ window.saAuth = auth;
             }
             var map = {};
             (data.schools || []).forEach(function (item) {
-                if (item && item.school_id) map[item.school_id] = item;
+                if (!item) return;
+                if (item.doc_id) map[item.doc_id] = item;
+                if (item.school_id && (!item.isDuplicateAlias || !map[item.school_id])) {
+                    map[item.school_id] = item;
+                }
             });
             window.saPulseCache.bySchoolId = map;
             window.saPulseCache.summary = data.summary || null;
@@ -385,8 +389,10 @@ window.saAuth = auth;
     }
 
     function getSchoolPulse(school) {
-        if (!school || !school.school_id) return null;
-        return (window.saPulseCache.bySchoolId && window.saPulseCache.bySchoolId[school.school_id]) || null;
+        if (!school) return null;
+        var map = window.saPulseCache && window.saPulseCache.bySchoolId;
+        if (!map) return null;
+        return (school.doc_id && map[school.doc_id]) || (school.school_id && map[school.school_id]) || null;
     }
 
     function getEffectiveHealth(school) {
@@ -443,13 +449,16 @@ window.saAuth = auth;
         return '—';
     }
 
-    async function toggleSchoolTestFlag(schoolId) {
+    async function toggleSchoolTestFlag(schoolOrDocId) {
         var data = loadData();
-        var school = findSchoolById(data.schools, schoolId);
+        var school = (data.schools || []).find(function (s) {
+            return s && (s.doc_id === schoolOrDocId || s.school_id === schoolOrDocId);
+        });
         if (!school) return;
+        var docId = school.doc_id || school.school_id;
         var nextVal = !(school.is_test === true);
         try {
-            await updateDoc(doc(db, 'schools', schoolId), { is_test: nextVal });
+            await updateDoc(doc(db, 'schools', docId), { is_test: nextVal });
             school.is_test = nextVal;
             saveData(data);
             showToast(school.school_name + (nextVal ? ' marked as Test/Internal.' : ' unmarked as Test/Internal.'), 'info');
@@ -478,7 +487,9 @@ window.saAuth = auth;
 
         currentDrawerSchoolId = schoolId;
         var data = loadData();
-        var school = findSchoolById(data.schools, schoolId) || { school_id: schoolId, school_name: schoolId };
+        var school = (data.schools || []).find(function (s) {
+            return s && (s.doc_id === schoolId || s.school_id === schoolId);
+        }) || { school_id: schoolId, school_name: schoolId };
         var cachedPulse = getSchoolPulse(school) || {};
         var health = getEffectiveHealth(school);
 
@@ -549,12 +560,20 @@ window.saAuth = auth;
             logsHtml = logs.map(function (l) {
                 var amtText = l.amount ? ('&#8377;' + Number(l.amount).toLocaleString('en-IN')) : '—';
                 var whenText = l.date || (l.timestamp ? String(l.timestamp).slice(0, 16).replace('T', ' ') : '—');
+                var kind = l.kind || (String(l.feeHeadName || '').indexOf('Payment (') === 0 ? 'Payment' : (l.feeHeadName === 'Void / Reversal' ? 'Void' : 'Charge added'));
+                var kindBg = kind === 'Payment' ? 'rgba(16,185,129,0.16)' : (kind === 'Void' ? 'rgba(239,68,68,0.16)' : 'rgba(245,158,11,0.16)');
+                var kindCol = kind === 'Payment' ? '#34d399' : (kind === 'Void' ? '#f87171' : '#fbbf24');
+                var amtCol = kind === 'Payment' ? '#34d399' : (kind === 'Void' ? '#f87171' : 'rgba(226,232,240,0.75)');
                 return '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12.5px;">' +
                     '<div>' +
-                        '<div style="font-weight:600;">' + escapeHTML(l.studentName || l.action || 'Fee entry') + (l.receiptNo ? ' <span style="opacity:0.65;font-size:11px;">#' + escapeHTML(String(l.receiptNo)) + '</span>' : '') + '</div>' +
-                        '<div style="font-size:11px;opacity:0.65;">' + escapeHTML(whenText) + ' &bull; ' + escapeHTML(l.action || 'payment') + ' &bull; ' + escapeHTML(l.actor || 'Admin') + '</div>' +
+                        '<div style="font-weight:600;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                            '<span style="font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:999px;background:' + kindBg + ';color:' + kindCol + ';">' + escapeHTML(kind) + '</span>' +
+                            '<span>' + escapeHTML(l.studentName || l.feeHeadName || 'Fee entry') + '</span>' +
+                            (l.receiptNo ? '<span style="opacity:0.65;font-size:11px;">#' + escapeHTML(String(l.receiptNo)) + '</span>' : '') +
+                        '</div>' +
+                        '<div style="font-size:11px;opacity:0.65;">' + escapeHTML(whenText) + (l.feeHeadName ? ' &bull; ' + escapeHTML(l.feeHeadName) : '') + ' &bull; ' + escapeHTML(l.actor || 'Admin') + '</div>' +
                     '</div>' +
-                    '<strong style="color:#34d399;white-space:nowrap;">' + amtText + '</strong>' +
+                    '<strong style="color:' + amtCol + ';white-space:nowrap;">' + amtText + '</strong>' +
                 '</div>';
             }).join('');
         }
@@ -565,7 +584,7 @@ window.saAuth = auth;
                     '<div style="font-size:12px;opacity:0.7;">Diagnostic</div>' +
                     '<div style="font-size:13.5px;font-weight:600;">' + escapeHTML(d.whatStopped || '—') + '</div>' +
                 '</div>' +
-                '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs" id="sa-drawer-toggle-test" data-school-id="' + escapeAttr(d.school_id) + '">' +
+                '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs" id="sa-drawer-toggle-test" data-school-id="' + escapeAttr(d.doc_id || d.school_id) + '">' +
                     (d.is_test ? 'Unmark Test/Internal' : 'Mark Test/Internal') +
                 '</button>' +
             '</div>' +
@@ -1119,10 +1138,16 @@ window.saAuth = auth;
             return;
         }
         var rowsHtml = dups.map(function (g) {
-            return '<li><strong>' + escapeHTML(g.reason) + ':</strong> ' + (g.schoolNames || []).map(escapeHTML).join(' &harr; ') + '</li>';
+            var pillStyle = g.type === 'same_tenant'
+                ? 'background:rgba(96,165,250,0.18);color:#93c5fd;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;margin-right:6px;'
+                : 'background:rgba(245,158,11,0.18);color:#fcd34d;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;margin-right:6px;';
+            return '<li style="margin-bottom:4px;"><span style="' + pillStyle + '">' + escapeHTML(g.reason) + '</span>' +
+                (g.schoolNames || []).map(escapeHTML).join(' &harr; ') +
+                (g.tenantId ? ' <span style="opacity:0.65;font-size:11px;">(tenant: ' + escapeHTML(g.tenantId) + ')</span>' : '') +
+            '</li>';
         }).join('');
-        banner.innerHTML = '<div style="font-weight:700;margin-bottom:4px;">&#9888;&#65039; Possible duplicate schools detected (' + dups.length + ')</div>' +
-            '<ul style="margin:0;padding-left:18px;font-size:12.5px;">' + rowsHtml + '</ul>';
+        banner.innerHTML = '<div style="font-weight:700;margin-bottom:6px;">&#9888;&#65039; Duplicate / Related school entries detected (' + dups.length + ') — same-tenant aliases counted once in totals</div>' +
+            '<ul style="margin:0;padding-left:18px;font-size:12.5px;list-style:disc;">' + rowsHtml + '</ul>';
         banner.classList.add('visible');
     }
 
@@ -1197,18 +1222,28 @@ window.saAuth = auth;
         var showTestCb = document.getElementById('sa-toggle-show-test');
         if (showTestCb) showTestCb.checked = !!state.showTestSchools;
 
-        // Visible scope depends on "Show test schools" toggle (metric cards count non-test unless showing test schools, or report non-test counts cleanly)
-        var scopedForCards = state.showTestSchools
+        // Visible scope depends on "Show test schools" toggle
+        var scopedForTable = state.showTestSchools
             ? nonArchived
             : nonArchived.filter(function (s) { return s.is_test !== true; });
 
-        var total = scopedForCards.length;
+        // Deduplicate by resolved tenant id so same-tenant duplicate entries count ONCE in cards and Call Today
+        var seenTenantIds = {};
+        var uniqueTenantSchools = [];
+        scopedForTable.forEach(function (s) {
+            var tid = s.school_id || s.doc_id;
+            if (!tid || seenTenantIds[tid]) return;
+            seenTenantIds[tid] = true;
+            uniqueTenantSchools.push(s);
+        });
+
+        var total = uniqueTenantSchools.length;
         var active = 0;
         var slowing = 0;
         var atRisk = 0;
         var dormant = 0;
 
-        scopedForCards.forEach(function (s) {
+        uniqueTenantSchools.forEach(function (s) {
             var h = getEffectiveHealth(s);
             if (h === 'active') active++;
             else if (h === 'slowing') slowing++;
@@ -1216,12 +1251,21 @@ window.saAuth = auth;
             else if (h === 'dormant') dormant++;
         });
 
+        var seenCallTenants = {};
+        var uniqueCallSchools = [];
+        nonArchived.forEach(function (s) {
+            var tid = s.school_id || s.doc_id;
+            if (!tid || seenCallTenants[tid]) return;
+            seenCallTenants[tid] = true;
+            uniqueCallSchools.push(s);
+        });
+
         renderMetricsCards(total, active, slowing, atRisk, dormant);
         renderDuplicatesBanner(nonArchived);
-        renderCallTodayPanel(nonArchived);
+        renderCallTodayPanel(uniqueCallSchools);
 
         // Filter schools table
-        var filteredSchools = scopedForCards.slice();
+        var filteredSchools = scopedForTable.slice();
         if (state.healthFilter && state.healthFilter !== 'all') {
             filteredSchools = filteredSchools.filter(function (s) {
                 return getEffectiveHealth(s) === state.healthFilter;
@@ -1331,10 +1375,15 @@ window.saAuth = auth;
                 ? ('+' + p.admissions30d + ' (30d)')
                 : '';
 
-            html += '<tr class="sa-school-row" data-school-id="' + escapeAttr(school.school_id) + '" data-idx="' + idx + '" style="cursor:pointer;">' +
+            var rowKey = school.doc_id || school.school_id;
+            var dupBadge = p.isDuplicateAlias
+                ? ' <span style="font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(96,165,250,0.16);color:#93c5fd;border:1px solid rgba(96,165,250,0.3);font-weight:600;">Same data &mdash; duplicate entry</span>'
+                : '';
+
+            html += '<tr class="sa-school-row" data-school-id="' + escapeAttr(rowKey) + '" data-idx="' + idx + '" style="cursor:pointer;">' +
                 '<td>' +
                     '<div class="sa-school-info">' +
-                        '<span class="sa-school-name">' + escapeHTML(school.school_name) + (school.status === 'Paused' ? ' <span class="sa-badge sa-badge-paused" style="font-size:10px;padding:1px 6px;">Paused</span>' : '') + '</span>' +
+                        '<span class="sa-school-name">' + escapeHTML(school.school_name) + (school.status === 'Paused' ? ' <span class="sa-badge sa-badge-paused" style="font-size:10px;padding:1px 6px;">Paused</span>' : '') + dupBadge + '</span>' +
                         '<a href="' + (window.location.hostname === 'localhost' ? 'http://' + school.subdomain + '.localhost:3000' : 'https://' + school.subdomain + '.ctrlshifts.in') + '" target="_blank" class="sa-subdomain-link" data-school-id="' + escapeAttr(school.school_id) + '">' + escapeHTML(school.subdomain) + '.ctrlshifts.in</a>' +
                     '</div>' +
                 '</td>' +
@@ -1364,7 +1413,7 @@ window.saAuth = auth;
                         '<button class="sa-action-btn btn-edit" data-action="edit" data-school-id="' + escapeAttr(school.school_id) + '" title="Edit School">' +
                             '<span class="material-icons-round">edit</span> Edit' +
                         '</button>' +
-                        '<button class="sa-action-btn" data-action="toggle-test" data-school-id="' + escapeAttr(school.school_id) + '" title="Toggle Test/Internal School">' +
+                        '<button class="sa-action-btn btn-edit" data-action="toggle-test" data-school-id="' + escapeAttr(school.doc_id || school.school_id) + '" title="Toggle Test/Internal School" style="background:rgba(148,163,184,0.14);color:#e2e8f0;border-color:rgba(148,163,184,0.28);">' +
                             (school.is_test ? 'Unmark Test' : 'Test') +
                         '</button>' +
                         (school.status === 'Active'

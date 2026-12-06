@@ -232,39 +232,51 @@ service cloud.firestore {
       allow write: if isSuperAdmin();
     }
 
-    // Daily Usage Pulse Counters — Admin/Teacher/Staff increment on login; Super Admin read-only
-    function validUsageDailyCreate() {
-      let d = request.resource.data;
-      return d.keys().hasOnly(['logins_admin', 'logins_teacher', 'logins_parent', 'logins_staff', 'last_seen_at', 'last_seen_role'])
-        && d.get('last_seen_role', '') in ['admin', 'teacher', 'parent', 'staff']
-        && d.get('last_seen_at', null) == request.time
-        && d.get('logins_admin', 0) is int && d.get('logins_admin', 0) in [0, 1]
-        && d.get('logins_teacher', 0) is int && d.get('logins_teacher', 0) in [0, 1]
-        && d.get('logins_parent', 0) is int && d.get('logins_parent', 0) in [0, 1]
-        && d.get('logins_staff', 0) is int && d.get('logins_staff', 0) in [0, 1]
-        && (d.get('logins_admin', 0) + d.get('logins_teacher', 0) + d.get('logins_parent', 0) + d.get('logins_staff', 0)) == 1;
+    // Daily Usage Pulse Counters — Role-bound increment on login; Super Admin read-only
+    function getCallerAccessRole() {
+      return get(/databases/$(database)/documents/school_access/$(request.auth.uid)).data.get('role', '');
     }
 
-    function validUsageCounterStep(key) {
-      let next = request.resource.data.get(key, 0);
-      let prev = resource.data.get(key, 0);
-      return next is int && (next == prev || next == prev + 1);
+    function expectedUsageRole(roleStr) {
+      return roleStr == 'admin' ? 'admin' : (roleStr == 'teacher' ? 'teacher' : 'staff');
+    }
+
+    function expectedUsageCounterKey(roleStr) {
+      return roleStr == 'admin' ? 'logins_admin' : (roleStr == 'teacher' ? 'logins_teacher' : 'logins_staff');
+    }
+
+    function validUsageDailyCreate() {
+      let d = request.resource.data;
+      let rawRole = getCallerAccessRole();
+      let expRole = expectedUsageRole(rawRole);
+      let expKey = expectedUsageCounterKey(rawRole);
+      return rawRole != ''
+        && rawRole != 'parent'
+        && d.keys().hasOnly([expKey, 'last_seen_at', 'last_seen_role'])
+        && d.get('last_seen_role', '') == expRole
+        && d.get('last_seen_at', null) == request.time
+        && d.get(expKey, 0) is int
+        && d.get(expKey, 0) == 1;
     }
 
     function validUsageDailyUpdate() {
       let d = request.resource.data;
       let r = resource.data;
-      let totalPrev = r.get('logins_admin', 0) + r.get('logins_teacher', 0) + r.get('logins_parent', 0) + r.get('logins_staff', 0);
-      let totalNext = d.get('logins_admin', 0) + d.get('logins_teacher', 0) + d.get('logins_parent', 0) + d.get('logins_staff', 0);
-      return d.diff(r).affectedKeys().hasOnly(['logins_admin', 'logins_teacher', 'logins_parent', 'logins_staff', 'last_seen_at', 'last_seen_role'])
+      let rawRole = getCallerAccessRole();
+      let expRole = expectedUsageRole(rawRole);
+      let expKey = expectedUsageCounterKey(rawRole);
+      let prevVal = r.get(expKey, 0);
+      let nextVal = d.get(expKey, 0);
+      return rawRole != ''
+        && rawRole != 'parent'
+        && d.diff(r).affectedKeys().hasOnly([expKey, 'last_seen_at', 'last_seen_role'])
         && d.keys().hasOnly(['logins_admin', 'logins_teacher', 'logins_parent', 'logins_staff', 'last_seen_at', 'last_seen_role'])
-        && d.get('last_seen_role', '') in ['admin', 'teacher', 'parent', 'staff']
+        && d.get('last_seen_role', '') == expRole
         && d.get('last_seen_at', null) == request.time
-        && validUsageCounterStep('logins_admin')
-        && validUsageCounterStep('logins_teacher')
-        && validUsageCounterStep('logins_parent')
-        && validUsageCounterStep('logins_staff')
-        && totalNext == totalPrev + 1;
+        && d.get('logins_parent', 0) == r.get('logins_parent', 0)
+        && nextVal is int
+        && prevVal is int
+        && nextVal == prevVal + 1;
     }
 
     match /tenant_data/{schoolId}/usage_daily/{dateStr} {

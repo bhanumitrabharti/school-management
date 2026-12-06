@@ -218,55 +218,180 @@ function normalizePhoneDigits(phone) {
   return digits.length > 10 ? digits.slice(-10) : digits;
 }
 
+/**
+ * Classifies fee_activity_logs entry kind:
+ * - 'Payment' if feeHeadName starts with 'Payment ('
+ * - 'Void' if feeHeadName is 'Void / Reversal' or void/reversal action
+ * - 'Charge added' otherwise
+ */
+function classifyFeeLogKind(log) {
+  const head = String((log && (log.feeHeadName || log.action || log.type)) || '');
+  if (head.startsWith('Payment (')) return 'Payment';
+  if (head === 'Void / Reversal' || head.toLowerCase().includes('void') || head.toLowerCase().includes('revers')) {
+    return 'Void';
+  }
+  return 'Charge added';
+}
+
+/**
+ * Computes authoritative fee payment metrics from raw fee transactions (month docs or legacy array).
+ * - Excludes charges/dues (type !== 'payment')
+ * - Excludes voided txns (isVoided === true) and reversal txns (isReversal === true)
+ * - Excludes any payment referenced by a reversal txn's originalTxnId or reversedTxnId
+ * - Uses net paid amount (t.amount; falls back to grossAmount - discount)
+ * - Filters strictly by IST YYYY-MM-DD in last 7d / 30d windows
+ */
+function summarizeFeeTransactions(txns, todayStr) {
+  const tDateStr = todayStr || getIstDateString();
+  const start30Str = shiftIstDateString(tDateStr, -29);
+  const start7Str = shiftIstDateString(tDateStr, -6);
+
+  const reversedIds = new Set();
+  const list = Array.isArray(txns) ? txns : [];
+
+  for (const t of list) {
+    if (!t) continue;
+    const isRev = t.isReversal === true || t.mode === 'Reversal' || t.type === 'reversal' || Number(t.amount) < 0;
+    if (isRev) {
+      if (t.originalTxnId) reversedIds.add(String(t.originalTxnId).trim());
+      if (t.reversedTxnId) reversedIds.add(String(t.reversedTxnId).trim());
+    }
+  }
+
+  let fees7dCount = 0;
+  let fees7dAmount = 0;
+  let fees30dCount = 0;
+  let fees30dAmount = 0;
+  let lastFeeAt = null;
+  let lastFeeMs = null;
+  const dailyFeesMap = new Map();
+
+  for (const t of list) {
+    if (!t || t.type !== 'payment') continue;
+    if (t.isVoided === true || t.isReversal === true || t.mode === 'Reversal') continue;
+    if (t.id && reversedIds.has(String(t.id).trim())) continue;
+
+    let netAmt = Number(t.amount);
+    if (t.amount === undefined || t.amount === null || isNaN(netAmt)) {
+      netAmt = Number(t.grossAmount || 0) - Number(t.discount || 0);
+    }
+    if (!isFinite(netAmt) || netAmt <= 0) continue;
+
+    let dt = '';
+    if (t.date && /^\d{4}-\d{2}-\d{2}/.test(String(t.date))) {
+      dt = String(t.date).slice(0, 10);
+    } else {
+      const tsMs = parseAnyTimestampMs(t.timestamp || t.createdAt);
+      if (tsMs !== null) dt = getIstDateString(tsMs);
+    }
+    const txnMs = parseAnyTimestampMs(t.timestamp || t.createdAt || dt);
+    if (txnMs !== null && (lastFeeMs === null || txnMs > lastFeeMs)) {
+      lastFeeMs = txnMs;
+      lastFeeAt = dt || new Date(txnMs).toISOString().slice(0, 10);
+    }
+    if (!dt) continue;
+
+    if (dt >= start30Str && dt <= tDateStr) {
+      fees30dCount += 1;
+      fees30dAmount += netAmt;
+      const cur = dailyFeesMap.get(dt) || { count: 0, amount: 0 };
+      cur.count += 1;
+      cur.amount += netAmt;
+      dailyFeesMap.set(dt, cur);
+    }
+    if (dt >= start7Str && dt <= tDateStr) {
+      fees7dCount += 1;
+      fees7dAmount += netAmt;
+    }
+  }
+
+  return {
+    fees7dCount,
+    fees7dAmount,
+    fees30dCount,
+    fees30dAmount,
+    lastFeeAt,
+    lastFeeMs,
+    dailyFeesMap
+  };
+}
+
 function findDuplicateSchoolGroups(schools) {
   const list = Array.isArray(schools) ? schools : [];
+  const byTenant = new Map();
   const byName = new Map();
   const byPhone = new Map();
   const byEmail = new Map();
 
-  for (const s of list) {
-    if (!s || !s.school_id) continue;
-    const sid = s.school_id;
-    const sName = s.school_name || s.name || sid;
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    if (!s || s.archived === true) continue;
+    const entryId = s.doc_id || s.id || s.school_id;
+    const tenantId = s.tenant_id || s.school_id || entryId;
+    if (!entryId || !tenantId) continue;
+    const sName = s.school_name || s.name || tenantId;
+    const label = s.subdomain ? `${sName} (${s.subdomain})` : `${sName} [${entryId}]`;
+
+    if (!byTenant.has(tenantId)) byTenant.set(tenantId, []);
+    byTenant.get(tenantId).push({ entryId, tenantId, school_name: sName, label });
+
     const nKey = normalizeSchoolName(sName);
     if (nKey && nKey.length >= 4) {
       if (!byName.has(nKey)) byName.set(nKey, []);
-      byName.get(nKey).push({ school_id: sid, school_name: sName });
+      byName.get(nKey).push({ entryId, tenantId, school_name: sName, label });
     }
     const pKey = normalizePhoneDigits(s.phone || s.admin_phone || '');
     if (pKey) {
       if (!byPhone.has(pKey)) byPhone.set(pKey, []);
-      byPhone.get(pKey).push({ school_id: sid, school_name: sName });
+      byPhone.get(pKey).push({ entryId, tenantId, school_name: sName, label });
     }
     const eKey = String(s.email || s.admin_email || '').trim().toLowerCase();
     if (eKey && eKey.includes('@')) {
       if (!byEmail.has(eKey)) byEmail.set(eKey, []);
-      byEmail.get(eKey).push({ school_id: sid, school_name: sName });
+      byEmail.get(eKey).push({ entryId, tenantId, school_name: sName, label });
     }
   }
 
   const groups = [];
-  const seenGroupKeys = new Set();
+  const seenPairs = new Set();
 
-  function addMapGroups(map, reason) {
+  // 1. Same tenant_data doc referenced by multiple schools entries
+  for (const [tenantId, items] of byTenant.entries()) {
+    if (items.length < 2) continue;
+    const ids = items.map(i => i.entryId).sort();
+    seenPairs.add(ids.join('|'));
+    groups.push({
+      type: 'same_tenant',
+      reason: 'Same data — duplicate entry',
+      matchKey: tenantId,
+      tenantId,
+      schoolIds: ids,
+      schoolNames: items.map(i => i.label)
+    });
+  }
+
+  // 2. Distinct tenants sharing metadata
+  function addDistinctTenantGroups(map, reason) {
     for (const [key, items] of map.entries()) {
-      if (items.length < 2) continue;
-      const ids = items.map(i => i.school_id).sort();
+      const distinctTenants = new Set(items.map(i => i.tenantId));
+      if (distinctTenants.size < 2) continue;
+      const ids = items.map(i => i.entryId).sort();
       const dedupKey = ids.join('|');
-      if (seenGroupKeys.has(dedupKey)) continue;
-      seenGroupKeys.add(dedupKey);
+      if (seenPairs.has(dedupKey)) continue;
+      seenPairs.add(dedupKey);
       groups.push({
+        type: 'same_metadata',
         reason,
         matchKey: key,
         schoolIds: ids,
-        schoolNames: items.map(i => i.school_name)
+        schoolNames: items.map(i => i.label)
       });
     }
   }
 
-  addMapGroups(byName, 'Same school name');
-  addMapGroups(byPhone, 'Same phone number');
-  addMapGroups(byEmail, 'Same email address');
+  addDistinctTenantGroups(byName, 'Same name, different data');
+  addDistinctTenantGroups(byPhone, 'Same phone, different data');
+  addDistinctTenantGroups(byEmail, 'Same email, different data');
 
   return groups;
 }
@@ -303,6 +428,8 @@ module.exports = {
   computeWhatStopped,
   normalizeSchoolName,
   normalizePhoneDigits,
+  classifyFeeLogKind,
+  summarizeFeeTransactions,
   findDuplicateSchoolGroups,
   filterMockRecovery,
   filterMockTickets,
