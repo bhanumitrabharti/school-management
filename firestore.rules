@@ -826,6 +826,20 @@ service cloud.firestore {
       allow create:              if request.resource.data.get('phone', '') is string
                                     && request.resource.data.get('phone', '').size() >= 10;
       allow read, update, delete: if isSuperAdmin();
+
+      // Sales CRM notes timeline — Super Admin only
+      match /notes/{noteId} {
+        allow read, write: if isSuperAdmin();
+      }
+    }
+
+    // ── SA Subscriptions & Payments — Super Admin ONLY ──────────────────────
+    match /sa_subscriptions/{tenantId} {
+      allow read, write: if isSuperAdmin();
+
+      match /payments/{paymentId} {
+        allow read, write: if isSuperAdmin();
+      }
     }
 
     // ── Login rate limits — Admin SDK only ──────────────────────────────────

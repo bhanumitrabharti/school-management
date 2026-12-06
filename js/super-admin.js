@@ -6,7 +6,7 @@
  */
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js";
-import { getFirestore, connectFirestoreEmulator, doc, getDoc, setDoc, updateDoc, collection, getDocs, onSnapshot, deleteDoc, query, orderBy, writeBatch } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
+import { getFirestore, connectFirestoreEmulator, doc, getDoc, setDoc, updateDoc, addDoc, collection, getDocs, onSnapshot, deleteDoc, query, orderBy, limit, writeBatch, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
 import { getAuth, signInWithEmailAndPassword, signOut, setPersistence, browserSessionPersistence, connectAuthEmulator } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js";
 
 const firebaseConfig = {
@@ -93,17 +93,82 @@ window.saAuth = auth;
         audit_logs: []
     };
 
+    window.saSubsCache = {
+        byTenantId: {},
+        list: [],
+        payments: [],
+        loaded: false
+    };
+
+    var saLeadsState = {
+        search: '',
+        status: 'all',
+        source: 'all',
+        overdueOnly: false,
+        showTest: false
+    };
+
     var isDataLoaded = false;
     var schoolsUnsub = null;
     var trashUnsub = null;
     var ticketsUnsub = null;
     var logsUnsub = null;
+    var subsUnsub = null;
 
     function cleanupSuperAdminListeners() {
         if (schoolsUnsub) { schoolsUnsub(); schoolsUnsub = null; }
         if (trashUnsub) { trashUnsub(); trashUnsub = null; }
         if (ticketsUnsub) { ticketsUnsub(); ticketsUnsub = null; }
         if (logsUnsub) { logsUnsub(); logsUnsub = null; }
+        if (subsUnsub) { subsUnsub(); subsUnsub = null; }
+    }
+
+    function initSubscriptionsListener() {
+        if (subsUnsub) return;
+        if (!auth.currentUser || auth.currentUser.uid !== SUPER_ADMIN_UID) return;
+        try {
+            var subsCol = collection(db, 'sa_subscriptions');
+            subsUnsub = onSnapshot(subsCol, async function (snapshot) {
+                var byTenant = {};
+                var list = [];
+                var tenantIds = [];
+                snapshot.forEach(function (docSnap) {
+                    var d = Object.assign({ tenantId: docSnap.id }, docSnap.data() || {});
+                    byTenant[docSnap.id] = d;
+                    list.push(d);
+                    tenantIds.push(docSnap.id);
+                });
+                window.saSubsCache.byTenantId = byTenant;
+                window.saSubsCache.list = list;
+                window.saSubsCache.loaded = true;
+
+                // Load payments per subscribed tenant (never reads tenant_data)
+                try {
+                    var payGroups = await Promise.all(tenantIds.map(function (tid) {
+                        return getDocs(collection(db, 'sa_subscriptions', tid, 'payments')).then(function (pSnap) {
+                            var arr = [];
+                            pSnap.forEach(function (pDoc) {
+                                arr.push(Object.assign({ id: pDoc.id, tenantId: tid }, pDoc.data() || {}));
+                            });
+                            return arr;
+                        }).catch(function () { return []; });
+                    }));
+                    var flatPayments = [];
+                    payGroups.forEach(function (a) { flatPayments = flatPayments.concat(a); });
+                    window.saSubsCache.payments = flatPayments;
+                } catch (_) {}
+
+                renderDashboard();
+                var activeNav = document.querySelector('.sa-nav-item.active');
+                if (activeNav && activeNav.getAttribute('data-tab') === 'billing') {
+                    renderBillingTab();
+                }
+            }, function (err) {
+                console.warn('[SA Subs] onSnapshot warning:', err && err.message);
+            });
+        } catch (err) {
+            console.warn('[SA Subs] initSubscriptionsListener warning:', err && err.message);
+        }
     }
 
     function triggerSaTabRender() {
@@ -267,8 +332,9 @@ window.saAuth = auth;
     // ─── Filter & Pulse State ───────────────────────────
     var state = {
         searchQuery: '',
-        statusFilter: 'all', // kept for compatibility; healthFilter drives v95 pulse filtering
+        statusFilter: 'all', // kept for compatibility; healthFilter drives School Pulse filtering
         healthFilter: 'all', // 'all', 'active', 'slowing', 'at_risk', 'dormant'
+        stageFilter: 'all',  // 'all' or funnel stage key
         showTestSchools: false,
         sortBy: 'lastActivity',
         sortDir: 'desc'
@@ -343,7 +409,7 @@ window.saAuth = auth;
         'notices', 'promotion', 'users', 'recovery'
     ];
 
-    // Mock seeds removed in v95 — pulse & real sa_data collections drive all dashboard views
+    // Mock seeds removed — pulse & real sa_data collections drive all dashboard views
     async function fetchPulseData(forceRefresh) {
         if (window.saPulseCache.loading && !forceRefresh) return window.saPulseCache;
         window.saPulseCache.loading = true;
@@ -552,6 +618,22 @@ window.saAuth = auth;
         var rs30 = d.roleSplit30d || { admin: 0, teacher: 0, parent: 0, staff: 0 };
         var rs7 = d.roleSplit7d || { admin: 0, teacher: 0, parent: 0, staff: 0 };
 
+        var tenantId = d.school_id;
+        var sub = (window.saSubsCache && window.saSubsCache.byTenantId && window.saSubsCache.byTenantId[tenantId]) || null;
+        var stageObj = (window.SaSalesUtils && window.SaSalesUtils.computeActivationStage(d, sub)) || { stage: 'trial_created', label: 'Trial created', color: '#94a3b8' };
+        var planInfo = (window.SaSalesUtils && window.SaSalesUtils.formatPlanDisplay(d, sub)) || { text: d.plan || '—' };
+        var todayIst = window.SaSalesUtils ? window.SaSalesUtils.getIstDateString() : new Date().toISOString().slice(0, 10);
+        var curPlan = (sub && sub.plan) || 'free_trial';
+        var curCycle = (sub && sub.billing_cycle) || 'monthly';
+        var curPrice = (sub && sub.price !== undefined && sub.price !== null) ? sub.price : (window.SaSalesUtils && window.SaSalesUtils.PLAN_PRESETS[curPlan] ? window.SaSalesUtils.PLAN_PRESETS[curPlan][curCycle] : 0);
+        var curStatus = (sub && sub.status) || 'trial';
+        var curGst = !!(sub && sub.gst_included);
+        var curPaidUntil = (sub && sub.paid_until) || '';
+        var curStartDate = (sub && sub.start_date) || todayIst;
+        var curTrialEnds = (sub && sub.trial_ends_at) || '';
+        var curRefCode = (sub && sub.referral_code) || d.referral_code || '';
+        var curNotes = (sub && sub.notes) || '';
+
         var logsHtml = '';
         var logs = d.recentFeeLogs || [];
         if (logs.length === 0) {
@@ -581,8 +663,11 @@ window.saAuth = auth;
         bodyEl.innerHTML = '' +
             '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 14px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);">' +
                 '<div>' +
-                    '<div style="font-size:12px;opacity:0.7;">Diagnostic</div>' +
-                    '<div style="font-size:13.5px;font-weight:600;">' + escapeHTML(d.whatStopped || '—') + '</div>' +
+                    '<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;flex-wrap:wrap;">' +
+                        '<span class="sa-stage-pill" style="color:' + escapeAttr(stageObj.color) + ';background:rgba(255,255,255,0.04);">Stage: ' + escapeHTML(stageObj.label) + '</span>' +
+                        '<span style="font-size:11.5px;opacity:0.8;">Plan: <strong>' + escapeHTML(planInfo.text) + '</strong></span>' +
+                    '</div>' +
+                    '<div style="font-size:13px;font-weight:600;">' + escapeHTML(d.whatStopped || '—') + '</div>' +
                 '</div>' +
                 '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs" id="sa-drawer-toggle-test" data-school-id="' + escapeAttr(d.doc_id || d.school_id) + '">' +
                     (d.is_test ? 'Unmark Test/Internal' : 'Mark Test/Internal') +
@@ -593,6 +678,59 @@ window.saAuth = auth;
                 '<div class="sa-call-card"><div style="font-size:11px;opacity:0.65;">Logins (7d / 30d)</div><strong style="font-size:16px;">' + (d.logins7d || 0) + ' / ' + (d.logins30d || 0) + '</strong></div>' +
                 '<div class="sa-call-card"><div style="font-size:11px;opacity:0.65;">Fees (30d)</div><strong style="font-size:16px;">' + formatRupeesCompact(d.fees30dAmount) + '</strong><span style="font-size:11px;opacity:0.7;">' + (d.fees30dCount || 0) + ' txns</span></div>' +
                 '<div class="sa-call-card"><div style="font-size:11px;opacity:0.65;">Root Storage</div><strong style="font-size:16px;">' + formatStorageCell(d, d) + '</strong></div>' +
+            '</div>' +
+            '<div id="sa-drawer-sub-section" style="padding:14px;border-radius:12px;border:1px solid rgba(59,130,246,0.28);background:rgba(59,130,246,0.05);">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">' +
+                    '<strong style="font-size:13.5px;display:flex;align-items:center;gap:6px;"><span class="material-icons-round" style="font-size:17px;color:#60a5fa;">subscriptions</span> Subscription &amp; Payments (SA Only)</strong>' +
+                    '<span style="font-size:11px;opacity:0.7;">Tenant: ' + escapeHTML(tenantId) + '</span>' +
+                '</div>' +
+                '<div class="sa-crm-grid">' +
+                    '<div class="sa-crm-field"><label>Plan</label><select id="sa-sub-plan">' +
+                        '<option value="starter"' + (curPlan === 'starter' ? ' selected' : '') + '>Starter (&#8377;399/mo | &#8377;3,999/yr)</option>' +
+                        '<option value="growth"' + (curPlan === 'growth' ? ' selected' : '') + '>Growth (&#8377;799/mo | &#8377;7,999/yr)</option>' +
+                        '<option value="enterprise"' + (curPlan === 'enterprise' ? ' selected' : '') + '>Enterprise (&#8377;1,499/mo | &#8377;14,999/yr)</option>' +
+                        '<option value="free_trial"' + (curPlan === 'free_trial' ? ' selected' : '') + '>Free Trial</option>' +
+                        '<option value="custom"' + (curPlan === 'custom' ? ' selected' : '') + '>Custom</option>' +
+                    '</select></div>' +
+                    '<div class="sa-crm-field"><label>Billing Cycle</label><select id="sa-sub-cycle">' +
+                        '<option value="monthly"' + (curCycle === 'monthly' ? ' selected' : '') + '>Monthly</option>' +
+                        '<option value="yearly"' + (curCycle === 'yearly' ? ' selected' : '') + '>Yearly</option>' +
+                    '</select></div>' +
+                    '<div class="sa-crm-field"><label>Price (&#8377;, excl. GST)</label><input type="number" id="sa-sub-price" min="0" value="' + escapeAttr(String(curPrice)) + '"></div>' +
+                    '<div class="sa-crm-field"><label>Status</label><select id="sa-sub-status">' +
+                        '<option value="trial"' + (curStatus === 'trial' ? ' selected' : '') + '>Trial</option>' +
+                        '<option value="active"' + (curStatus === 'active' ? ' selected' : '') + '>Active</option>' +
+                        '<option value="overdue"' + (curStatus === 'overdue' ? ' selected' : '') + '>Overdue</option>' +
+                        '<option value="cancelled"' + (curStatus === 'cancelled' ? ' selected' : '') + '>Cancelled</option>' +
+                    '</select></div>' +
+                    '<div class="sa-crm-field"><label>Start Date</label><input type="date" id="sa-sub-start-date" value="' + escapeAttr(curStartDate) + '"></div>' +
+                    '<div class="sa-crm-field"><label>Paid Until</label><input type="date" id="sa-sub-paid-until" value="' + escapeAttr(curPaidUntil) + '"></div>' +
+                    '<div class="sa-crm-field"><label>Trial Ends At</label><input type="date" id="sa-sub-trial-ends" value="' + escapeAttr(curTrialEnds) + '"></div>' +
+                    '<div class="sa-crm-field"><label>Referral Code</label><input type="text" id="sa-sub-referral" value="' + escapeAttr(curRefCode) + '" placeholder="Optional"></div>' +
+                '</div>' +
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px;">' +
+                    '<label style="font-size:12px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="sa-sub-gst"' + (curGst ? ' checked' : '') + '> GST Included</label>' +
+                    '<button type="button" class="sa-btn sa-btn-primary sa-btn-xs" id="sa-sub-save-btn" data-tenant-id="' + escapeAttr(tenantId) + '" data-school-name="' + escapeAttr(d.school_name || tenantId) + '">Save Subscription</button>' +
+                '</div>' +
+                '<div class="sa-crm-field" style="margin-top:8px;"><label>Subscription Notes</label><input type="text" id="sa-sub-notes" value="' + escapeAttr(curNotes) + '" placeholder="Internal billing notes..."></div>' +
+                '<div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.08);">' +
+                    '<div style="font-size:12px;font-weight:700;margin-bottom:8px;">Record Subscription Payment (Auto-extends Paid Until)</div>' +
+                    '<div class="sa-crm-grid">' +
+                        '<div class="sa-crm-field"><label>Payment Date</label><input type="date" id="sa-pay-date" value="' + escapeAttr(todayIst) + '"></div>' +
+                        '<div class="sa-crm-field"><label>Amount (&#8377;)</label><input type="number" id="sa-pay-amount" min="1" value="' + escapeAttr(String(curPrice || '')) + '"></div>' +
+                        '<div class="sa-crm-field"><label>Mode</label><select id="sa-pay-mode">' +
+                            '<option value="upi">UPI</option><option value="bank">Bank</option><option value="cash">Cash</option><option value="cheque">Cheque</option><option value="other">Other</option>' +
+                        '</select></div>' +
+                        '<div class="sa-crm-field"><label>Reference (free text)</label><input type="text" id="sa-pay-ref" placeholder="UTR / Receipt / Note"></div>' +
+                    '</div>' +
+                    '<div style="display:flex;justify-content:flex-end;margin-top:8px;">' +
+                        '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs" id="sa-sub-record-pay-btn" data-tenant-id="' + escapeAttr(tenantId) + '" data-school-name="' + escapeAttr(d.school_name || tenantId) + '" style="background:rgba(16,185,129,0.16);color:#34d399;border-color:rgba(16,185,129,0.35);">+ Record Payment</button>' +
+                    '</div>' +
+                '</div>' +
+                '<div style="margin-top:10px;">' +
+                    '<div style="font-size:11.5px;font-weight:700;margin-bottom:4px;opacity:0.8;">Payment History</div>' +
+                    '<div id="sa-sub-payments-list" style="font-size:12px;opacity:0.75;">Loading payments...</div>' +
+                '</div>' +
             '</div>' +
             '<div>' +
                 '<div style="font-size:12.5px;font-weight:700;margin-bottom:8px;">Role-wise Logins (7d / 30d)</div>' +
@@ -615,6 +753,175 @@ window.saAuth = auth;
                 '<div style="font-size:12.5px;font-weight:700;margin-bottom:8px;">Last 10 Fee Activity Logs</div>' +
                 '<div style="border:1px solid rgba(255,255,255,0.08);border-radius:10px;overflow:hidden;">' + logsHtml + '</div>' +
             '</div>';
+
+        wirePulseDrawerSubscriptionHandlers(tenantId);
+        loadSubscriptionPaymentsList(tenantId);
+    }
+
+    function wirePulseDrawerSubscriptionHandlers(tenantId) {
+        var planEl = document.getElementById('sa-sub-plan');
+        var cycleEl = document.getElementById('sa-sub-cycle');
+        var priceEl = document.getElementById('sa-sub-price');
+        var payAmtEl = document.getElementById('sa-pay-amount');
+        var saveBtn = document.getElementById('sa-sub-save-btn');
+        var recPayBtn = document.getElementById('sa-sub-record-pay-btn');
+
+        function applyPresetPrice() {
+            if (!window.SaSalesUtils || !planEl || !cycleEl || !priceEl) return;
+            var preset = window.SaSalesUtils.PLAN_PRESETS[planEl.value];
+            if (preset && (planEl.value === 'starter' || planEl.value === 'growth' || planEl.value === 'enterprise' || planEl.value === 'free_trial')) {
+                var val = preset[cycleEl.value] || 0;
+                priceEl.value = val;
+                if (payAmtEl) payAmtEl.value = val || '';
+            }
+        }
+        if (planEl) planEl.addEventListener('change', applyPresetPrice);
+        if (cycleEl) cycleEl.addEventListener('change', applyPresetPrice);
+
+        if (saveBtn) {
+            saveBtn.addEventListener('click', async function () {
+                await saveSubscriptionForTenant(tenantId, saveBtn.getAttribute('data-school-name') || tenantId);
+            });
+        }
+        if (recPayBtn) {
+            recPayBtn.addEventListener('click', async function () {
+                await recordSubscriptionPayment(tenantId, recPayBtn.getAttribute('data-school-name') || tenantId);
+            });
+        }
+    }
+
+    async function loadSubscriptionPaymentsList(tenantId) {
+        var box = document.getElementById('sa-sub-payments-list');
+        if (!box || !tenantId) return;
+        try {
+            var pSnap = await getDocs(query(collection(db, 'sa_subscriptions', tenantId, 'payments'), orderBy('date', 'desc')));
+            var items = [];
+            pSnap.forEach(function (docSnap) {
+                items.push(Object.assign({ id: docSnap.id }, docSnap.data() || {}));
+            });
+            if (items.length === 0) {
+                box.innerHTML = '<div style="opacity:0.65;">No subscription payments recorded yet.</div>';
+                return;
+            }
+            box.innerHTML = items.map(function (p) {
+                return '<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 8px;border-bottom:1px solid rgba(255,255,255,0.06);">' +
+                    '<div><strong>' + escapeHTML(p.date || '—') + '</strong> &bull; ' + escapeHTML(String(p.mode || 'other').toUpperCase()) +
+                    (p.period_from && p.period_to ? ' <span style="opacity:0.7;">(' + escapeHTML(p.period_from) + ' &rarr; ' + escapeHTML(p.period_to) + ')</span>' : '') +
+                    (p.reference ? ' &bull; <span style="opacity:0.75;">' + escapeHTML(p.reference) + '</span>' : '') + '</div>' +
+                    '<strong style="color:#34d399;white-space:nowrap;">&#8377;' + Number(p.amount || 0).toLocaleString('en-IN') + '</strong>' +
+                '</div>';
+            }).join('');
+        } catch (err) {
+            box.innerHTML = '<div style="color:#fca5a5;">Could not load payments: ' + escapeHTML(err.message || '') + '</div>';
+        }
+    }
+
+    async function saveSubscriptionForTenant(tenantId, schoolName) {
+        var planEl = document.getElementById('sa-sub-plan');
+        var cycleEl = document.getElementById('sa-sub-cycle');
+        var priceEl = document.getElementById('sa-sub-price');
+        var gstEl = document.getElementById('sa-sub-gst');
+        var statusEl = document.getElementById('sa-sub-status');
+        var startEl = document.getElementById('sa-sub-start-date');
+        var paidUntilEl = document.getElementById('sa-sub-paid-until');
+        var trialEl = document.getElementById('sa-sub-trial-ends');
+        var refEl = document.getElementById('sa-sub-referral');
+        var notesEl = document.getElementById('sa-sub-notes');
+        if (!planEl) return;
+
+        var payload = {
+            tenantId: tenantId,
+            schoolName: schoolName || tenantId,
+            plan: planEl.value,
+            billing_cycle: cycleEl ? cycleEl.value : 'monthly',
+            price: Number(priceEl && priceEl.value ? priceEl.value : 0),
+            gst_included: !!(gstEl && gstEl.checked),
+            status: statusEl ? statusEl.value : 'trial',
+            start_date: startEl ? startEl.value : '',
+            paid_until: paidUntilEl ? paidUntilEl.value : '',
+            trial_ends_at: trialEl ? trialEl.value : '',
+            referral_code: refEl ? refEl.value.trim() : '',
+            notes: notesEl ? notesEl.value.trim() : '',
+            updated_at: new Date().toISOString()
+        };
+        try {
+            await setDoc(doc(db, 'sa_subscriptions', tenantId), payload, { merge: true });
+            window.saSubsCache.byTenantId[tenantId] = Object.assign({}, window.saSubsCache.byTenantId[tenantId] || {}, payload);
+            showToast('Subscription saved for ' + (schoolName || tenantId), 'success');
+            fetchPulseData(true);
+        } catch (err) {
+            console.error('[SA Subs] Save failed:', err);
+            showToast('Failed to save subscription: ' + (err.message || err), 'error');
+        }
+    }
+
+    async function recordSubscriptionPayment(tenantId, schoolName) {
+        var payDateEl = document.getElementById('sa-pay-date');
+        var payAmtEl = document.getElementById('sa-pay-amount');
+        var payModeEl = document.getElementById('sa-pay-mode');
+        var payRefEl = document.getElementById('sa-pay-ref');
+        var planEl = document.getElementById('sa-sub-plan');
+        var cycleEl = document.getElementById('sa-sub-cycle');
+        var priceEl = document.getElementById('sa-sub-price');
+        var paidUntilEl = document.getElementById('sa-sub-paid-until');
+        var statusEl = document.getElementById('sa-sub-status');
+        var gstEl = document.getElementById('sa-sub-gst');
+        var refEl = document.getElementById('sa-sub-referral');
+        var notesEl = document.getElementById('sa-sub-notes');
+        var startEl = document.getElementById('sa-sub-start-date');
+
+        var payDate = (payDateEl && payDateEl.value) || (window.SaSalesUtils ? window.SaSalesUtils.getIstDateString() : new Date().toISOString().slice(0, 10));
+        var payAmt = Number(payAmtEl && payAmtEl.value ? payAmtEl.value : 0);
+        if (!payAmt || payAmt <= 0 || isNaN(payAmt)) {
+            showToast('Enter a valid payment amount.', 'error');
+            return;
+        }
+        var cycle = cycleEl ? cycleEl.value : 'monthly';
+        var curPaidUntil = paidUntilEl ? paidUntilEl.value : '';
+        var ext = window.SaSalesUtils
+            ? window.SaSalesUtils.extendPaidUntil(curPaidUntil, cycle, payDate)
+            : { period_from: payDate, period_to: payDate, paid_until: payDate };
+
+        var payRecord = {
+            date: payDate,
+            amount: payAmt,
+            mode: payModeEl ? payModeEl.value : 'upi',
+            reference: payRefEl ? payRefEl.value.trim() : '',
+            period_from: ext.period_from,
+            period_to: ext.period_to,
+            created_at: new Date().toISOString()
+        };
+
+        var curStatus = statusEl ? statusEl.value : 'active';
+        var nextStatus = (curStatus === 'cancelled') ? 'cancelled' : 'active';
+        var subPayload = {
+            tenantId: tenantId,
+            schoolName: schoolName || tenantId,
+            plan: planEl ? planEl.value : 'starter',
+            billing_cycle: cycle,
+            price: Number(priceEl && priceEl.value ? priceEl.value : payAmt),
+            gst_included: !!(gstEl && gstEl.checked),
+            status: nextStatus,
+            start_date: (startEl && startEl.value) || ext.period_from,
+            paid_until: ext.paid_until,
+            referral_code: refEl ? refEl.value.trim() : '',
+            notes: notesEl ? notesEl.value.trim() : '',
+            updated_at: new Date().toISOString()
+        };
+
+        try {
+            await addDoc(collection(db, 'sa_subscriptions', tenantId, 'payments'), payRecord);
+            await setDoc(doc(db, 'sa_subscriptions', tenantId), subPayload, { merge: true });
+            if (paidUntilEl) paidUntilEl.value = ext.paid_until;
+            if (statusEl) statusEl.value = nextStatus;
+            if (payRefEl) payRefEl.value = '';
+            showToast('Payment recorded! Paid until ' + ext.paid_until, 'success');
+            await loadSubscriptionPaymentsList(tenantId);
+            fetchPulseData(true);
+        } catch (err) {
+            console.error('[SA Subs] Payment record failed:', err);
+            showToast('Failed to record payment: ' + (err.message || err), 'error');
+        }
     }
 
 
@@ -751,6 +1058,7 @@ window.saAuth = auth;
         showToast('Loading database from Cloud Firestore...', 'info');
         await ensureDataLoaded();
         initLeadsListener();
+        initSubscriptionsListener();
         
         renderDashboard();
         fetchPulseData(false);
@@ -817,8 +1125,9 @@ window.saAuth = auth;
                 initialLeadsLoadDone = true;
             }
 
-            // Re-render leads tab if it's the active tab, and update metrics cards
+            // Re-render leads tab if it's the active tab, and update metrics cards & Dashboard Follow-ups
             updateLeadsMetrics();
+            renderFollowupsPanel();
             const activeTab = document.querySelector('.sa-nav-item.active');
             if (activeTab && activeTab.getAttribute('data-tab') === 'leads') {
                 renderLeadsTab();
@@ -838,13 +1147,16 @@ window.saAuth = auth;
     }
 
     function updateLeadsMetrics() {
-        const total = leadsCache.length;
+        var visibleLeads = leadsCache.filter(function (lead) {
+            return saLeadsState.showTest || !(window.SaSalesUtils && window.SaSalesUtils.isObviousTestLead(lead));
+        });
+        const total = visibleLeads.length;
         let newCount = 0;
         let contacted = 0;
         let converted = 0;
         let lost = 0;
 
-        leadsCache.forEach((lead) => {
+        visibleLeads.forEach((lead) => {
             const status = (lead.status || 'new').toLowerCase();
             if (status === 'new') newCount++;
             else if (status === 'contacted') contacted++;
@@ -866,18 +1178,69 @@ window.saAuth = auth;
         if (lostEl) lostEl.textContent = lost;
     }
 
-    function renderLeadsTab(searchQuery = '') {
+    function renderFollowupsPanel() {
+        var listEl = document.getElementById('sa-followups-list');
+        var countEl = document.getElementById('sa-followups-count');
+        if (!listEl) return;
+        var todayIst = window.SaSalesUtils ? window.SaSalesUtils.getIstDateString() : new Date().toISOString().slice(0, 10);
+        var items = window.SaSalesUtils
+            ? window.SaSalesUtils.filterAndSortFollowups(leadsCache, todayIst, saLeadsState.showTest)
+            : [];
+        if (countEl) countEl.textContent = items.length + ' lead' + (items.length === 1 ? '' : 's') + ' due';
+
+        if (items.length === 0) {
+            listEl.innerHTML = '<div style="font-size:12.5px;color:rgba(148,163,184,0.85);">No lead follow-ups due today.</div>';
+            return;
+        }
+        listEl.innerHTML = items.map(function (lead) {
+            var phone = lead.phone || '';
+            var cls = lead.isOverdue ? 'sa-call-card sa-followup-overdue' : 'sa-call-card';
+            var dueBadge = lead.isOverdue
+                ? '<span class="sa-overdue-badge">Overdue ' + lead.daysOverdue + 'd (' + escapeHTML(lead.next_followup_date) + ')</span>'
+                : '<span class="sa-stage-pill" style="color:#facc15;">Due today (' + escapeHTML(lead.next_followup_date) + ')</span>';
+            return '<div class="' + cls + '">' +
+                '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">' +
+                    '<div>' +
+                        '<a href="#" class="sa-followup-inspect" data-lead-id="' + escapeAttr(lead.id) + '" style="font-weight:700;color:inherit;text-decoration:none;font-size:13.5px;">' + escapeHTML(lead.schoolName || 'Lead') + '</a>' +
+                        '<div style="font-size:11.5px;opacity:0.75;">' + escapeHTML(lead.ownerName || 'Contact') + ' &bull; ' + escapeHTML((lead.status || 'new').toUpperCase()) + (lead.owner ? (' &bull; Owner: ' + escapeHTML(lead.owner)) : '') + '</div>' +
+                    '</div>' +
+                    dueBadge +
+                '</div>' +
+                '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;">' +
+                    '<span class="sa-phone-selectable">' + escapeHTML(phone || 'No phone') + '</span>' +
+                    (phone ? '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-copy-btn" data-copy-text="' + escapeAttr(phone) + '">Copy Phone</button>' : '') +
+                    '<button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-followup-open-btn" data-lead-id="' + escapeAttr(lead.id) + '">Open CRM</button>' +
+                '</div>' +
+            '</div>';
+        }).join('');
+    }
+
+    function renderLeadsTab(searchQuery) {
+        if (typeof searchQuery === 'string') saLeadsState.search = searchQuery;
         const tbody = document.getElementById('sa-leads-tbody');
         if (!tbody) return;
 
-        const queryVal = searchQuery.trim().toLowerCase();
+        var todayIst = window.SaSalesUtils ? window.SaSalesUtils.getIstDateString() : new Date().toISOString().slice(0, 10);
+        const queryVal = (saLeadsState.search || '').trim().toLowerCase();
+
         const filteredLeads = leadsCache.filter((lead) => {
+            var isTest = !!(window.SaSalesUtils && window.SaSalesUtils.isObviousTestLead(lead));
+            if (!saLeadsState.showTest && isTest) return false;
+            var status = (lead.status || 'new').toLowerCase();
+            var effSource = (lead.source || 'website').toLowerCase();
+            if (saLeadsState.status !== 'all' && status !== saLeadsState.status) return false;
+            if (saLeadsState.source !== 'all' && effSource !== saLeadsState.source) return false;
+            if (saLeadsState.overdueOnly) {
+                var fDate = lead.next_followup_date ? String(lead.next_followup_date).slice(0, 10) : '';
+                if (!fDate || fDate >= todayIst || status === 'converted' || status === 'lost') return false;
+            }
             if (!queryVal) return true;
             return (
                 (lead.schoolName || '').toLowerCase().includes(queryVal) ||
                 (lead.ownerName || '').toLowerCase().includes(queryVal) ||
                 (lead.phone || '').toLowerCase().includes(queryVal) ||
-                (lead.city || '').toLowerCase().includes(queryVal)
+                (lead.city || '').toLowerCase().includes(queryVal) ||
+                (lead.owner || '').toLowerCase().includes(queryVal)
             );
         });
 
@@ -887,7 +1250,7 @@ window.saAuth = auth;
                     <td colspan="8" class="sa-empty-state">
                         <span class="material-icons-round">contact_mail</span>
                         <h3>No leads found</h3>
-                        <p>${queryVal ? 'Try a different search query' : 'No demo requests submitted yet'}</p>
+                        <p>${queryVal || saLeadsState.status !== 'all' || saLeadsState.overdueOnly ? 'Try adjusting filters or search query' : 'No demo requests submitted yet'}</p>
                     </td>
                 </tr>
             `;
@@ -897,29 +1260,21 @@ window.saAuth = auth;
         tbody.innerHTML = '';
         filteredLeads.forEach((lead) => {
             const tr = document.createElement('tr');
-            
-            // Format date
             let dateStr = 'N/A';
             if (lead.createdAt) {
                 try {
                     const dateObj = new Date(lead.createdAt);
-                    dateStr = dateObj.toLocaleDateString('en-IN', {
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric'
-                    }) + ' ' + dateObj.toLocaleTimeString('en-IN', {
-                        hour: '2-digit',
-                        minute: '2-digit'
-                    });
+                    dateStr = dateObj.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
                 } catch (e) {
                     dateStr = lead.createdAt;
                 }
             }
-
-            // Status Badge styling
             const status = (lead.status || 'new').toLowerCase();
+            const effSource = lead.source || 'website';
+            const fDate = lead.next_followup_date ? String(lead.next_followup_date).slice(0, 10) : '—';
+            const isOverdue = fDate !== '—' && fDate < todayIst && status !== 'converted' && status !== 'lost';
+            const isTest = !!(window.SaSalesUtils && window.SaSalesUtils.isObviousTestLead(lead));
 
-            // WhatsApp link text
             var safeLeadId = escapeAttr(lead.id || '');
             var safePhone = String(lead.phone || '').replace(/\D/g, '');
             const waMessage = `Namaste ${lead.ownerName || 'ji'}! Main CTRL Shift Solutions se bol raha hoon. Aapne Pitthu ERP ka demo request kiya tha ${lead.schoolName || ''} ke liye. Kya aap abhi baat kar sakte hain?`;
@@ -927,11 +1282,21 @@ window.saAuth = auth;
 
             tr.innerHTML = `
                 <td>${escapeHTML(dateStr)}</td>
-                <td><strong>${escapeHTML(lead.schoolName || 'N/A')}</strong></td>
-                <td>${escapeHTML(lead.ownerName || 'N/A')}</td>
-                <td><a href="tel:+91${safePhone}" style="color:#60a5fa; text-decoration:none;">+91 ${escapeHTML(lead.phone || '')}</a></td>
-                <td>${escapeHTML(lead.city || 'N/A')}</td>
-                <td>${escapeHTML(lead.studentCount || 'N/A')}</td>
+                <td>
+                    <strong>${escapeHTML(lead.schoolName || 'N/A')}</strong>
+                    ${isTest ? ' <span class="sa-health-pill sa-health-test" style="font-size:10px;padding:1px 6px;">Test</span>' : ''}
+                    ${lead.city ? '<div style="font-size:11px;opacity:0.65;">' + escapeHTML(lead.city) + (lead.studentCount ? ' &bull; ' + escapeHTML(String(lead.studentCount)) + ' students' : '') + '</div>' : ''}
+                </td>
+                <td>
+                    <div>${escapeHTML(lead.ownerName || 'N/A')}</div>
+                    <div style="display:flex;align-items:center;gap:6px;margin-top:2px;">
+                        <span class="sa-phone-selectable">${escapeHTML(lead.phone || '')}</span>
+                        <button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-copy-btn" data-copy-text="${escapeAttr(lead.phone || '')}" style="padding:1px 6px;font-size:10.5px;">Copy</button>
+                    </div>
+                </td>
+                <td><span class="sa-feature-pill">${escapeHTML(effSource)}</span></td>
+                <td>${isOverdue ? '<span class="sa-overdue-badge">' + escapeHTML(fDate) + ' (Overdue)</span>' : escapeHTML(fDate)}</td>
+                <td>${escapeHTML(lead.owner || '—')}</td>
                 <td>
                     <select class="sa-lead-status-select" data-lead-id="${safeLeadId}" style="padding: 4px 8px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; color:#fff; font-size:12px; font-family:'Inter', sans-serif;">
                         <option value="new" ${status === 'new' ? 'selected' : ''}>New</option>
@@ -942,25 +1307,22 @@ window.saAuth = auth;
                 </td>
                 <td>
                     <div class="sa-actions">
-                        <a href="tel:+91${safePhone}" class="sa-action-btn btn-resume" title="Call Lead">
-                            <span class="material-icons-round">phone</span>
-                        </a>
-                        <a href="${escapeAttr(waUrl)}" target="_blank" rel="noopener noreferrer" class="sa-action-btn btn-impersonate" title="WhatsApp Lead" style="background: rgba(37, 211, 102, 0.1); color: #25D366; border-color: rgba(37, 211, 102, 0.2); text-decoration: none;">
-                            <span class="fab fa-whatsapp"></span>
-                        </a>
-                        <button class="sa-action-btn btn-edit btn-view-lead" data-lead-id="${safeLeadId}" title="View Details">
-                            <span class="material-icons-round">visibility</span>
-                        </button>
-                        <button class="sa-action-btn btn-pause btn-delete-lead" data-lead-id="${safeLeadId}" title="Delete Lead">
-                            <span class="material-icons-round">delete</span>
-                        </button>
+                        <a href="tel:+91${safePhone}" class="sa-action-btn btn-resume" title="Call Lead"><span class="material-icons-round">phone</span></a>
+                        <a href="${escapeAttr(waUrl)}" target="_blank" rel="noopener noreferrer" class="sa-action-btn btn-impersonate" title="WhatsApp Lead" style="background: rgba(37, 211, 102, 0.1); color: #25D366; border-color: rgba(37, 211, 102, 0.2); text-decoration: none;"><span class="fab fa-whatsapp"></span></a>
+                        <button class="sa-action-btn btn-edit btn-view-lead" data-lead-id="${safeLeadId}" title="Open CRM Drawer"><span class="material-icons-round">visibility</span> CRM</button>
                     </div>
                 </td>
             `;
             tbody.appendChild(tr);
         });
 
-        // Add event listeners to inline status dropdowns
+        tbody.querySelectorAll('.sa-copy-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                var txt = btn.getAttribute('data-copy-text') || '';
+                if (txt && navigator.clipboard) navigator.clipboard.writeText(txt).then(() => showToast('Phone copied.', 'success')).catch(() => {});
+            });
+        });
+
         tbody.querySelectorAll('.sa-lead-status-select').forEach((select) => {
             select.addEventListener('change', async (e) => {
                 const leadId = e.currentTarget.getAttribute('data-lead-id');
@@ -976,20 +1338,51 @@ window.saAuth = auth;
             });
         });
 
-        // Add event listeners to view/delete buttons
         tbody.querySelectorAll('.btn-view-lead').forEach((btn) => {
             btn.addEventListener('click', (e) => {
                 const leadId = e.currentTarget.getAttribute('data-lead-id');
                 viewLeadDetails(leadId);
             });
         });
+    }
 
-        tbody.querySelectorAll('.btn-delete-lead').forEach((btn) => {
-            btn.addEventListener('click', (e) => {
-                const leadId = e.currentTarget.getAttribute('data-lead-id');
-                deleteLeadRequest(leadId);
-            });
+    async function loadLeadNotesTimeline(leadId) {
+        var box = document.getElementById('sa-lead-notes-timeline');
+        if (!box || !leadId) return;
+        try {
+            var qSnap = await getDocs(query(collection(db, 'demo_requests', leadId, 'notes'), orderBy('created_at', 'desc')));
+            var notes = [];
+            qSnap.forEach(function (d) { notes.push(Object.assign({ id: d.id }, d.data() || {})); });
+            if (notes.length === 0) {
+                box.innerHTML = '<div style="font-size:12px;opacity:0.65;">No notes yet.</div>';
+                return;
+            }
+            box.innerHTML = notes.map(function (n) {
+                var ts = n.created_at && typeof n.created_at.toDate === 'function'
+                    ? n.created_at.toDate().toLocaleString('en-IN')
+                    : (n.created_at || '');
+                return '<div class="sa-note-item">' +
+                    '<div style="font-weight:500;">' + escapeHTML(n.text || '') + '</div>' +
+                    '<div style="font-size:11px;opacity:0.65;margin-top:2px;">' + escapeHTML(n.by || 'super_admin') + (ts ? (' &bull; ' + escapeHTML(String(ts))) : '') + '</div>' +
+                '</div>';
+            }).join('');
+        } catch (err) {
+            box.innerHTML = '<div style="font-size:12px;color:#fca5a5;">Could not load notes.</div>';
+        }
+    }
+
+    async function addLeadNoteAndStatus(leadId, noteText, statusOverride, extraFields) {
+        if (!leadId || !noteText) return;
+        await addDoc(collection(db, 'demo_requests', leadId, 'notes'), {
+            text: noteText,
+            created_at: serverTimestamp(),
+            by: 'super_admin'
         });
+        var mergePatch = Object.assign({}, extraFields || {});
+        if (statusOverride) mergePatch.status = statusOverride;
+        if (Object.keys(mergePatch).length > 0) {
+            await setDoc(doc(db, 'demo_requests', leadId), mergePatch, { merge: true });
+        }
     }
 
     function viewLeadDetails(leadId) {
@@ -997,101 +1390,139 @@ window.saAuth = auth;
         if (!lead) return;
 
         const body = document.getElementById('sa-lead-modal-body');
+        const titleEl = document.getElementById('sa-lead-modal-title');
         if (!body) return;
+        if (titleEl) titleEl.textContent = (lead.schoolName || 'Lead') + ' — CRM';
 
         let dateStr = 'N/A';
         if (lead.createdAt) {
             try {
-                const dateObj = new Date(lead.createdAt);
-                dateStr = dateObj.toLocaleString('en-IN', {
-                    day: '2-digit',
-                    month: 'short',
-                    year: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit'
-                });
-            } catch (e) {
-                dateStr = lead.createdAt;
-            }
+                dateStr = new Date(lead.createdAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+            } catch (e) { dateStr = lead.createdAt; }
         }
 
-        var safePhone = String(lead.phone || '').replace(/\D/g, '');
+        var effSource = lead.source || 'website';
+        var curStatus = (lead.status || 'new').toLowerCase();
+        var curLostCat = (lead.lost_reason && typeof lead.lost_reason === 'object') ? (lead.lost_reason.category || 'price') : (lead.lost_reason_category || '');
+        var curLostTxt = (lead.lost_reason && typeof lead.lost_reason === 'object') ? (lead.lost_reason.detail || '') : (typeof lead.lost_reason === 'string' ? lead.lost_reason : '');
+        var curSchools = (loadData().schools || []).filter(s => s && s.archived !== true);
+        var schoolOptionsHtml = '<option value="">— Select linked school —</option>' + curSchools.map(function (s) {
+            var tid = s.school_id || s.doc_id;
+            return '<option value="' + escapeAttr(tid) + '"' + (lead.linked_school_id === tid ? ' selected' : '') + '>' + escapeHTML((s.school_name || tid) + ' (' + (s.subdomain || tid) + ')') + '</option>';
+        }).join('');
+
         body.innerHTML = `
-            <div class="lead-detail-grid">
-                <div class="lead-detail-row">
-                    <div class="lead-detail-label">Submitted At</div>
-                    <div class="lead-detail-val">${escapeHTML(dateStr)}</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);">
+                <div>
+                    <div style="font-size:13px;font-weight:700;">${escapeHTML(lead.ownerName || 'Contact')} &bull; <span class="sa-phone-selectable">${escapeHTML(lead.phone || '')}</span></div>
+                    <div style="font-size:11.5px;opacity:0.7;">${escapeHTML(lead.city || '—')} &bull; Board: ${escapeHTML(lead.board || '—')} &bull; Students: ${escapeHTML(lead.studentCount || '—')} &bull; Setup: ${escapeHTML(lead.currentMethod || '—')}</div>
+                    <div style="font-size:11px;opacity:0.65;">Submitted: ${escapeHTML(dateStr)}${lead.message ? (' &bull; Note: ' + escapeHTML(lead.message)) : ''}</div>
                 </div>
-                <div class="lead-detail-divider"></div>
-                <div class="lead-detail-row">
-                    <div class="lead-detail-label">School Name</div>
-                    <div class="lead-detail-val" style="font-weight:700;">${escapeHTML(lead.schoolName || 'N/A')}</div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button type="button" class="sa-btn sa-btn-secondary sa-btn-xs" id="sa-lead-quick-no-ans">Called – no answer</button>
+                    <button type="button" class="sa-btn sa-btn-secondary sa-btn-xs" id="sa-lead-quick-demo-sched">Demo scheduled</button>
+                    <button type="button" class="sa-btn sa-btn-secondary sa-btn-xs" id="sa-lead-quick-demo-done">Demo done</button>
                 </div>
-                <div class="lead-detail-divider"></div>
-                <div class="lead-detail-row">
-                    <div class="lead-detail-label">Contact Person</div>
-                    <div class="lead-detail-val">${escapeHTML(lead.ownerName || 'N/A')}</div>
+            </div>
+            <div class="sa-crm-grid" style="margin-bottom:12px;">
+                <div class="sa-crm-field"><label>Status</label><select id="sa-crm-status">
+                    <option value="new" ${curStatus === 'new' ? 'selected' : ''}>New</option>
+                    <option value="contacted" ${curStatus === 'contacted' ? 'selected' : ''}>Contacted</option>
+                    <option value="converted" ${curStatus === 'converted' ? 'selected' : ''}>Converted</option>
+                    <option value="lost" ${curStatus === 'lost' ? 'selected' : ''}>Lost</option>
+                </select></div>
+                <div class="sa-crm-field"><label>Next Follow-up Date</label><input type="date" id="sa-crm-followup" value="${escapeAttr(lead.next_followup_date || '')}"></div>
+                <div class="sa-crm-field"><label>Demo Date (demo_at)</label><input type="date" id="sa-crm-demo-at" value="${escapeAttr(lead.demo_at || '')}"></div>
+                <div class="sa-crm-field"><label>Owner</label><input type="text" id="sa-crm-owner" value="${escapeAttr(lead.owner || '')}" placeholder="Assignee name"></div>
+                <div class="sa-crm-field"><label>Source</label><select id="sa-crm-source">
+                    <option value="website" ${effSource === 'website' ? 'selected' : ''}>Website</option>
+                    <option value="referral" ${effSource === 'referral' ? 'selected' : ''}>Referral</option>
+                    <option value="partner" ${effSource === 'partner' ? 'selected' : ''}>Partner</option>
+                    <option value="walk-in" ${effSource === 'walk-in' ? 'selected' : ''}>Walk-in</option>
+                    <option value="phone" ${effSource === 'phone' ? 'selected' : ''}>Phone</option>
+                    <option value="other" ${effSource === 'other' ? 'selected' : ''}>Other</option>
+                </select></div>
+                <div class="sa-crm-field"><label>Linked School (when converted)</label><select id="sa-crm-linked-school">${schoolOptionsHtml}</select></div>
+                <div class="sa-crm-field"><label>Lost Reason Category</label><select id="sa-crm-lost-cat">
+                    <option value="" ${!curLostCat ? 'selected' : ''}>— None —</option>
+                    <option value="price" ${curLostCat === 'price' ? 'selected' : ''}>Price</option>
+                    <option value="already-has-software" ${curLostCat === 'already-has-software' ? 'selected' : ''}>Already has software</option>
+                    <option value="not-interested" ${curLostCat === 'not-interested' ? 'selected' : ''}>Not interested</option>
+                    <option value="no-response" ${curLostCat === 'no-response' ? 'selected' : ''}>No response</option>
+                    <option value="other" ${curLostCat === 'other' ? 'selected' : ''}>Other</option>
+                </select></div>
+                <div class="sa-crm-field"><label>Lost Reason Details</label><input type="text" id="sa-crm-lost-text" value="${escapeAttr(curLostTxt)}" placeholder="Optional details"></div>
+            </div>
+            <div style="display:flex;justify-content:flex-end;margin-bottom:14px;">
+                <button type="button" class="sa-btn sa-btn-primary sa-btn-xs" id="sa-crm-save-btn">Save CRM Fields</button>
+            </div>
+            <div style="border-top:1px solid rgba(255,255,255,0.08);padding-top:12px;">
+                <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">Notes Timeline</div>
+                <div style="display:flex;gap:8px;">
+                    <input type="text" id="sa-crm-note-input" placeholder="Add call/demo note..." style="flex:1;padding:7px 10px;border-radius:8px;background:rgba(15,23,42,0.75);border:1px solid rgba(255,255,255,0.14);color:#f8fafc;font-size:12.5px;">
+                    <button type="button" class="sa-btn sa-btn-secondary sa-btn-xs" id="sa-crm-add-note-btn">Add Note</button>
                 </div>
-                <div class="lead-detail-divider"></div>
-                <div class="lead-detail-row">
-                    <div class="lead-detail-label">Phone Number</div>
-                    <div class="lead-detail-val"><a href="tel:+91${safePhone}" style="color:#60a5fa; text-decoration:none;">+91 ${escapeHTML(lead.phone || '')}</a></div>
-                </div>
-                <div class="lead-detail-divider"></div>
-                <div class="lead-detail-row">
-                    <div class="lead-detail-label">City / District</div>
-                    <div class="lead-detail-val">${escapeHTML(lead.city || 'N/A')}</div>
-                </div>
-                <div class="lead-detail-divider"></div>
-                <div class="lead-detail-row">
-                    <div class="lead-detail-label">Board / Affiliation</div>
-                    <div class="lead-detail-val">${escapeHTML(lead.board || 'N/A')}</div>
-                </div>
-                <div class="lead-detail-divider"></div>
-                <div class="lead-detail-row">
-                    <div class="lead-detail-label">Student Count</div>
-                    <div class="lead-detail-val">${escapeHTML(lead.studentCount || 'N/A')}</div>
-                </div>
-                <div class="lead-detail-divider"></div>
-                <div class="lead-detail-row">
-                    <div class="lead-detail-label">Current Setup</div>
-                    <div class="lead-detail-val">${escapeHTML(lead.currentMethod || 'N/A')}</div>
-                </div>
-                <div class="lead-detail-divider"></div>
-                <div class="lead-detail-row">
-                    <div class="lead-detail-label">Best Time To Call</div>
-                    <div class="lead-detail-val">${escapeHTML(lead.bestTimeToCall || 'N/A')}</div>
-                </div>
-                <div class="lead-detail-divider"></div>
-                <div class="lead-detail-row">
-                    <div class="lead-detail-label">Message</div>
-                    <div class="lead-detail-val" style="white-space: pre-wrap;">${escapeHTML(lead.message || 'No specific questions submitted.')}</div>
-                </div>
-                <div class="lead-detail-divider"></div>
-                <div class="lead-detail-row">
-                    <div class="lead-detail-label">Lead Status</div>
-                    <div class="lead-detail-val" style="text-transform: capitalize;">${escapeHTML(lead.status || 'New')}</div>
-                </div>
+                <div id="sa-lead-notes-timeline" class="sa-notes-timeline"><div style="font-size:12px;opacity:0.65;">Loading notes...</div></div>
             </div>
         `;
 
-        const overlay = document.getElementById('sa-lead-modal-overlay');
-        if (overlay) {
-            overlay.classList.add('active');
-        }
-    }
-
-    async function deleteLeadRequest(leadId) {
-        if (confirm("Are you sure you want to delete this lead? This action cannot be undone.")) {
-            try {
-                const docRef = doc(db, 'demo_requests', leadId);
-                await deleteDoc(docRef);
-                showToast("Lead deleted successfully", "success");
-            } catch (err) {
-                console.error("Error deleting lead:", err);
-                showToast("Failed to delete lead.", "error");
+        document.getElementById('sa-crm-save-btn').onclick = async () => {
+            var st = document.getElementById('sa-crm-status').value;
+            var lostCat = document.getElementById('sa-crm-lost-cat').value;
+            var lostTxt = document.getElementById('sa-crm-lost-text').value.trim();
+            var patch = {
+                status: st,
+                next_followup_date: document.getElementById('sa-crm-followup').value || '',
+                demo_at: document.getElementById('sa-crm-demo-at').value || '',
+                owner: document.getElementById('sa-crm-owner').value.trim(),
+                source: document.getElementById('sa-crm-source').value,
+                linked_school_id: document.getElementById('sa-crm-linked-school').value || ''
+            };
+            if (lostCat || lostTxt) {
+                patch.lost_reason = { category: lostCat || 'other', detail: lostTxt };
             }
-        }
+            try {
+                await setDoc(doc(db, 'demo_requests', leadId), patch, { merge: true });
+                showToast('Lead CRM updated.', 'success');
+            } catch (err) {
+                showToast('Failed to update lead CRM.', 'error');
+            }
+        };
+
+        document.getElementById('sa-crm-add-note-btn').onclick = async () => {
+            var inp = document.getElementById('sa-crm-note-input');
+            var txt = inp ? inp.value.trim() : '';
+            if (!txt) return;
+            await addLeadNoteAndStatus(leadId, txt, null, null);
+            inp.value = '';
+            showToast('Note added.', 'success');
+            loadLeadNotesTimeline(leadId);
+        };
+
+        document.getElementById('sa-lead-quick-no-ans').onclick = async () => {
+            await addLeadNoteAndStatus(leadId, 'Called – no answer', 'contacted', null);
+            document.getElementById('sa-crm-status').value = 'contacted';
+            showToast('Logged "Called – no answer"', 'success');
+            loadLeadNotesTimeline(leadId);
+        };
+        document.getElementById('sa-lead-quick-demo-sched').onclick = async () => {
+            var demoAtVal = document.getElementById('sa-crm-demo-at').value || '';
+            var txt = 'Demo scheduled' + (demoAtVal ? (' for ' + demoAtVal) : '');
+            await addLeadNoteAndStatus(leadId, txt, 'contacted', demoAtVal ? { demo_at: demoAtVal } : null);
+            document.getElementById('sa-crm-status').value = 'contacted';
+            showToast('Logged "Demo scheduled"', 'success');
+            loadLeadNotesTimeline(leadId);
+        };
+        document.getElementById('sa-lead-quick-demo-done').onclick = async () => {
+            await addLeadNoteAndStatus(leadId, 'Demo done', 'contacted', null);
+            document.getElementById('sa-crm-status').value = 'contacted';
+            showToast('Logged "Demo done"', 'success');
+            loadLeadNotesTimeline(leadId);
+        };
+
+        loadLeadNotesTimeline(leadId);
+        const overlay = document.getElementById('sa-lead-modal-overlay');
+        if (overlay) overlay.classList.add('active');
     }
 
     /** Toggle password visibility. */
@@ -1105,11 +1536,28 @@ window.saAuth = auth;
 
     // ─── Dashboard Rendering ────────────────────────────
 
+    function getSchoolSubscription(school) {
+        if (!school) return null;
+        var tid = school.school_id || school.doc_id;
+        return (tid && window.saSubsCache && window.saSubsCache.byTenantId && window.saSubsCache.byTenantId[tid]) || null;
+    }
+
+    function getEffectiveStageObj(school) {
+        var p = getSchoolPulse(school) || {};
+        var sub = getSchoolSubscription(school);
+        if (window.SaSalesUtils && typeof window.SaSalesUtils.computeActivationStage === 'function') {
+            return window.SaSalesUtils.computeActivationStage(p, sub);
+        }
+        return { stage: p.stage || 'trial_created', label: p.stageLabel || 'Trial created', color: p.stageColor || '#94a3b8', rank: p.stageRank || 0 };
+    }
+
     function getSchoolSortValue(school, field) {
         var p = getSchoolPulse(school) || {};
         switch (field) {
             case 'school_name':
                 return String(school.school_name || '').toLowerCase();
+            case 'stage':
+                return getEffectiveStageObj(school).rank;
             case 'health':
                 var order = { active: 0, slowing: 1, at_risk: 2, dormant: 3, test: 4 };
                 return order[getEffectiveHealth(school)] !== undefined ? order[getEffectiveHealth(school)] : 3;
@@ -1151,7 +1599,83 @@ window.saAuth = auth;
         banner.classList.add('visible');
     }
 
-    function renderCallTodayPanel(allNonArchivedSchools) {
+    function renderRevenuePanel(allNonArchivedUnique) {
+        var gridEl = document.getElementById('sa-revenue-grid');
+        var listEl = document.getElementById('sa-renewals-30-list');
+        var badgeEl = document.getElementById('sa-renewals-30-badge');
+        if (!gridEl) return;
+
+        var testTenantSet = new Set();
+        (allNonArchivedUnique || []).forEach(function (s) {
+            if (s && s.is_test === true && (s.school_id || s.doc_id)) {
+                testTenantSet.add(s.school_id || s.doc_id);
+            }
+        });
+
+        var metrics = window.SaSalesUtils
+            ? window.SaSalesUtils.computeSubscriptionMetrics(
+                (window.saSubsCache && window.saSubsCache.list) || [],
+                (window.saSubsCache && window.saSubsCache.payments) || [],
+                testTenantSet
+              )
+            : { mrr: 0, arr: 0, activePaidCount: 0, collectedThisMonth: 0, collectedThisMonthCount: 0, overdueCount: 0, overdueAmount: 0, renewalsDue30: [] };
+
+        gridEl.innerHTML = '' +
+            '<div class="sa-rev-card"><div style="font-size:11px;opacity:0.65;text-transform:uppercase;">MRR</div><strong style="font-size:20px;color:#34d399;">&#8377;' + metrics.mrr.toLocaleString('en-IN', { maximumFractionDigits: 2 }) + '</strong><div style="font-size:11px;opacity:0.65;">' + metrics.activePaidCount + ' active paid</div></div>' +
+            '<div class="sa-rev-card"><div style="font-size:11px;opacity:0.65;text-transform:uppercase;">ARR</div><strong style="font-size:20px;color:#60a5fa;">&#8377;' + metrics.arr.toLocaleString('en-IN', { maximumFractionDigits: 2 }) + '</strong><div style="font-size:11px;opacity:0.65;">Annualized run rate</div></div>' +
+            '<div class="sa-rev-card"><div style="font-size:11px;opacity:0.65;text-transform:uppercase;">Collected (This Month)</div><strong style="font-size:20px;color:#34d399;">&#8377;' + metrics.collectedThisMonth.toLocaleString('en-IN') + '</strong><div style="font-size:11px;opacity:0.65;">' + metrics.collectedThisMonthCount + ' payments</div></div>' +
+            '<div class="sa-rev-card"><div style="font-size:11px;opacity:0.65;text-transform:uppercase;">Overdue</div><strong style="font-size:20px;color:' + (metrics.overdueCount > 0 ? '#f87171' : '#e2e8f0') + ';">' + metrics.overdueCount + ' &bull; &#8377;' + metrics.overdueAmount.toLocaleString('en-IN') + '</strong><div style="font-size:11px;opacity:0.65;">Past paid_until</div></div>' +
+            '<div class="sa-rev-card"><div style="font-size:11px;opacity:0.65;text-transform:uppercase;">Renewals (Next 30d)</div><strong style="font-size:20px;color:#facc15;">' + metrics.renewalsDue30.length + '</strong><div style="font-size:11px;opacity:0.65;">Upcoming</div></div>';
+
+        if (badgeEl) badgeEl.textContent = metrics.renewalsDue30.length + ' renewal' + (metrics.renewalsDue30.length === 1 ? '' : 's') + ' due in 30d';
+        if (listEl) {
+            if (metrics.renewalsDue30.length === 0) {
+                listEl.innerHTML = '<span style="opacity:0.65;">No subscription renewals due in the next 30 days.</span>';
+            } else {
+                listEl.innerHTML = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">' + metrics.renewalsDue30.map(function (r) {
+                    return '<span class="sa-feature-pill"><strong>' + escapeHTML(r.schoolName) + '</strong> &bull; ' + escapeHTML(r.plan) + ' &bull; Due ' + escapeHTML(r.paid_until) + ' (&#8377;' + Number(r.price || 0).toLocaleString('en-IN') + ')</span>';
+                }).join('') + '</div>';
+            }
+        }
+    }
+
+    function renderFunnelBar(uniqueNonTestSchools) {
+        var barEl = document.getElementById('sa-funnel-bar');
+        var noteEl = document.getElementById('sa-funnel-filter-note');
+        if (!barEl) return;
+
+        var counts = { trial_created: 0, setup: 0, activated: 0, paid: 0, renewal_due: 0, lapsed: 0 };
+        (uniqueNonTestSchools || []).forEach(function (s) {
+            if (s.is_test === true) return;
+            var st = getEffectiveStageObj(s).stage;
+            if (counts[st] !== undefined) counts[st] += 1;
+        });
+
+        var stages = (window.SaSalesUtils && window.SaSalesUtils.FUNNEL_STAGES) || [
+            { key: 'trial_created', label: 'Trial created', color: '#94a3b8' },
+            { key: 'setup', label: 'Set up', color: '#60a5fa' },
+            { key: 'activated', label: 'Activated', color: '#34d399' },
+            { key: 'paid', label: 'Paid', color: '#22c55e' },
+            { key: 'renewal_due', label: 'Renewal due', color: '#facc15' },
+            { key: 'lapsed', label: 'Lapsed', color: '#f87171' }
+        ];
+
+        barEl.innerHTML = stages.map(function (st) {
+            var activeCls = state.stageFilter === st.key ? ' active-filter' : '';
+            return '<div class="sa-funnel-step' + activeCls + '" data-stage-filter="' + escapeAttr(st.key) + '">' +
+                '<div style="font-size:18px;font-weight:800;color:' + escapeAttr(st.color) + ';">' + (counts[st.key] || 0) + '</div>' +
+                '<div style="font-size:11.5px;opacity:0.85;">' + escapeHTML(st.label) + '</div>' +
+            '</div>';
+        }).join('');
+
+        if (noteEl) {
+            noteEl.textContent = state.stageFilter === 'all'
+                ? 'Click stage to filter'
+                : ('Filtered by ' + state.stageFilter + ' (click again to clear)');
+        }
+    }
+
+    function renderCallTodayPanel(allNonArchivedUniqueSchools) {
         var listEl = document.getElementById('sa-call-today-list');
         var countEl = document.getElementById('sa-call-today-count');
         if (!listEl) return;
@@ -1163,23 +1687,28 @@ window.saAuth = auth;
         }
 
         var items = [];
-        allNonArchivedSchools.forEach(function (s) {
+        allNonArchivedUniqueSchools.forEach(function (s) {
             if (s.is_test === true) return;
-            var p = getSchoolPulse(s);
+            var p = getSchoolPulse(s) || {};
             var h = getEffectiveHealth(s);
-            if (h === 'slowing' || h === 'at_risk') {
-                items.push({ school: s, pulse: p || {} });
+            var sub = getSchoolSubscription(s);
+            var ct = window.SaSalesUtils
+                ? window.SaSalesUtils.computeCallTodayEntry(Object.assign({}, p, { health: h }), s, sub)
+                : ((h === 'slowing' || h === 'at_risk') ? { priority: 1, bucket: h, reason: p.whatStopped || 'Activity slowed' } : null);
+            if (ct) {
+                items.push({ school: s, pulse: p, priority: ct.priority, reason: ct.reason, bucket: ct.bucket });
             }
         });
 
         items.sort(function (a, b) {
+            if (a.priority !== b.priority) return a.priority - b.priority;
             return Number(b.pulse.studentsCount || 0) - Number(a.pulse.studentsCount || 0);
         });
 
         if (countEl) countEl.textContent = items.length + ' school' + (items.length === 1 ? '' : 's') + ' need follow-up';
 
         if (items.length === 0) {
-            listEl.innerHTML = '<div style="font-size:12.5px;color:rgba(148,163,184,0.85);">No Slowing or At-risk schools to call today.</div>';
+            listEl.innerHTML = '<div style="font-size:12.5px;color:rgba(148,163,184,0.85);">No overdue, slowing, stopped, or never-activated schools to call today.</div>';
             return;
         }
 
@@ -1190,17 +1719,17 @@ window.saAuth = auth;
             var phone = s.phone || p.phone || 'No phone';
             var adminName = s.admin_name || p.admin_name || 'School Admin';
             var lastTxt = formatDaysAgoText(p.daysSinceLastActivity, p.lastActivityAt);
-            var waText = 'Hi ' + adminName + ', checking in from Pitthu School ERP regarding ' + (s.school_name || s.school_id) + '. Noticed ' + (p.whatStopped || 'activity slowed recently') + ' — need any help or training?';
+            var waText = 'Hi ' + adminName + ', checking in from Pitthu School ERP regarding ' + (s.school_name || s.school_id) + '. ' + entry.reason + ' — can we assist you?';
 
             return '<div class="sa-call-card">' +
                 '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">' +
                     '<div>' +
-                        '<a href="#" class="sa-call-inspect" data-school-id="' + escapeAttr(s.school_id) + '" style="font-weight:700;color:inherit;text-decoration:none;font-size:13.5px;">' + escapeHTML(s.school_name || s.school_id) + '</a>' +
+                        '<a href="#" class="sa-call-inspect" data-school-id="' + escapeAttr(s.doc_id || s.school_id) + '" style="font-weight:700;color:inherit;text-decoration:none;font-size:13.5px;">' + escapeHTML(s.school_name || s.school_id) + '</a>' +
                         '<div style="font-size:11.5px;opacity:0.7;">' + Number(p.studentsCount || 0) + ' students &bull; Last activity: <strong>' + escapeHTML(lastTxt) + '</strong></div>' +
                     '</div>' +
                     getHealthBadgeHtml(h) +
                 '</div>' +
-                '<div style="font-size:12px;color:#fbbf24;">' + escapeHTML(p.whatStopped || 'Activity slowed') + '</div>' +
+                '<div style="font-size:12px;color:' + (entry.bucket === 'overdue' ? '#f87171' : '#fbbf24') + ';">' + escapeHTML(entry.reason) + '</div>' +
                 '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;">' +
                     '<span style="opacity:0.75;">' + escapeHTML(adminName) + ':</span>' +
                     '<span class="sa-phone-selectable">' + escapeHTML(phone) + '</span>' +
@@ -1261,7 +1790,10 @@ window.saAuth = auth;
         });
 
         renderMetricsCards(total, active, slowing, atRisk, dormant);
+        renderRevenuePanel(uniqueCallSchools);
+        renderFunnelBar(uniqueCallSchools);
         renderDuplicatesBanner(nonArchived);
+        renderFollowupsPanel();
         renderCallTodayPanel(uniqueCallSchools);
 
         // Filter schools table
@@ -1269,6 +1801,11 @@ window.saAuth = auth;
         if (state.healthFilter && state.healthFilter !== 'all') {
             filteredSchools = filteredSchools.filter(function (s) {
                 return getEffectiveHealth(s) === state.healthFilter;
+            });
+        }
+        if (state.stageFilter && state.stageFilter !== 'all') {
+            filteredSchools = filteredSchools.filter(function (s) {
+                return getEffectiveStageObj(s).stage === state.stageFilter;
             });
         }
         if (state.searchQuery) {
@@ -1346,7 +1883,7 @@ window.saAuth = auth;
     function renderSchoolsTable(schools) {
         if (!schools || schools.length === 0) {
             schoolsTbody.innerHTML =
-                '<tr><td colspan="8">' +
+                '<tr><td colspan="9">' +
                     '<div class="sa-empty-state">' +
                         '<span class="material-icons-round">school</span>' +
                         '<h3>No Schools Match Current Filter</h3>' +
@@ -1361,8 +1898,12 @@ window.saAuth = auth;
         schools.forEach(function (school, idx) {
             var p = getSchoolPulse(school) || {};
             var h = getEffectiveHealth(school);
-            var planClass = school.plan === 'Premium' ? 'sa-badge-premium' :
-                            school.plan === 'Pro'     ? 'sa-badge-pro' : 'sa-badge-basic';
+            var sub = getSchoolSubscription(school);
+            var stageObj = getEffectiveStageObj(school);
+            var planInfo = window.SaSalesUtils
+                ? window.SaSalesUtils.formatPlanDisplay(school, sub)
+                : { text: school.plan ? ('Legacy: ' + school.plan) : '—', isLegacy: !!school.plan };
+            var planClass = !planInfo.isLegacy ? 'sa-badge-active' : 'sa-badge-basic';
             var lastActText = window.saPulseCache.loaded
                 ? formatDaysAgoText(p.daysSinceLastActivity, p.lastActivityAt)
                 : 'Loading...';
@@ -1387,6 +1928,7 @@ window.saAuth = auth;
                         '<a href="' + (window.location.hostname === 'localhost' ? 'http://' + school.subdomain + '.localhost:3000' : 'https://' + school.subdomain + '.ctrlshifts.in') + '" target="_blank" class="sa-subdomain-link" data-school-id="' + escapeAttr(school.school_id) + '">' + escapeHTML(school.subdomain) + '.ctrlshifts.in</a>' +
                     '</div>' +
                 '</td>' +
+                '<td><span class="sa-stage-pill" style="color:' + escapeAttr(stageObj.color) + ';background:rgba(255,255,255,0.04);">' + escapeHTML(stageObj.label) + '</span></td>' +
                 '<td>' + getHealthBadgeHtml(h) + '</td>' +
                 '<td>' +
                     '<div style="font-weight:600;font-size:12.5px;">' + escapeHTML(lastActText) + '</div>' +
@@ -1405,7 +1947,7 @@ window.saAuth = auth;
                     (admissionsSub ? '<div style="font-size:11px;color:#34d399;">' + escapeHTML(admissionsSub) + '</div>' : '') +
                 '</td>' +
                 '<td>' +
-                    '<span class="sa-badge ' + planClass + '">' + escapeHTML(school.plan || 'Basic') + '</span>' +
+                    '<span class="sa-badge ' + planClass + '">' + escapeHTML(planInfo.text) + '</span>' +
                     '<div style="font-size:0.75rem;color:var(--text-muted);margin-top:4px">' + formatStorageCell(school, p) + '</div>' +
                 '</td>' +
                 '<td>' +
@@ -1604,8 +2146,90 @@ window.saAuth = auth;
 
     // ─── Billing & Agreement Generator ──────────────────────────
 
+    /** Render Subscriptions Table + Agreements in Billing tab */
+    function getUniqueBillingSchools() {
+        var all = (loadData().schools || []).filter(function (s) { return s && s.archived !== true; });
+        var seen = {};
+        var unique = [];
+        all.forEach(function (s) {
+            var tid = s.school_id || s.doc_id;
+            if (!tid || seen[tid]) return;
+            seen[tid] = true;
+            unique.push(s);
+        });
+        return unique;
+    }
+
+    function renderSubscriptionsTable() {
+        var tbody = document.getElementById('sa-subscriptions-tbody');
+        if (!tbody) return;
+        var schools = getUniqueBillingSchools();
+        if (schools.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:24px;opacity:0.65;">No active schools.</td></tr>';
+            return;
+        }
+        tbody.innerHTML = schools.map(function (s) {
+            var tid = s.school_id || s.doc_id;
+            var sub = getSchoolSubscription(s);
+            var planInfo = window.SaSalesUtils
+                ? window.SaSalesUtils.formatPlanDisplay(s, sub)
+                : { text: s.plan ? ('Legacy: ' + s.plan) : '—', cycle: '', price: null };
+            var cycleTxt = (sub && sub.billing_cycle) ? sub.billing_cycle : '—';
+            var priceTxt = (sub && sub.price !== undefined && sub.price !== null) ? ('&#8377;' + Number(sub.price).toLocaleString('en-IN')) : '—';
+            var paidUntilTxt = (sub && sub.paid_until) ? escapeHTML(sub.paid_until) : '—';
+            var st = (sub && sub.status) ? sub.status : 'trial';
+            var stBadge = st === 'active' ? 'sa-badge-active' : (st === 'overdue' || st === 'cancelled' ? 'sa-badge-paused' : 'sa-badge-basic');
+            return '<tr>' +
+                '<td><strong>' + escapeHTML(s.school_name || tid) + '</strong><div style="font-size:11px;opacity:0.65;">' + escapeHTML(s.subdomain || tid) + '</div></td>' +
+                '<td>' + escapeHTML(planInfo.text) + '</td>' +
+                '<td style="text-transform:capitalize;">' + escapeHTML(cycleTxt) + '</td>' +
+                '<td>' + priceTxt + '</td>' +
+                '<td>' + paidUntilTxt + '</td>' +
+                '<td><span class="sa-badge ' + stBadge + '" style="text-transform:capitalize;">' + escapeHTML(st) + '</span></td>' +
+                '<td><button type="button" class="sa-action-btn btn-edit sa-btn-manage-sub" data-school-id="' + escapeAttr(s.doc_id || tid) + '"><span class="material-icons-round">edit</span> Manage</button></td>' +
+            '</tr>';
+        }).join('');
+    }
+
+    function exportSubscriptionsCsv() {
+        var schools = getUniqueBillingSchools();
+        var rows = [['school_id', 'school_name', 'subdomain', 'plan', 'billing_cycle', 'price_excl_gst', 'gst_included', 'paid_until', 'status']];
+        schools.forEach(function (s) {
+            var tid = s.school_id || s.doc_id;
+            var sub = getSchoolSubscription(s);
+            var planInfo = window.SaSalesUtils ? window.SaSalesUtils.formatPlanDisplay(s, sub) : { text: s.plan || '' };
+            rows.push([
+                tid,
+                s.school_name || '',
+                s.subdomain || '',
+                planInfo.text,
+                (sub && sub.billing_cycle) || '',
+                (sub && sub.price !== undefined && sub.price !== null) ? String(sub.price) : '',
+                (sub && sub.gst_included) ? 'true' : 'false',
+                (sub && sub.paid_until) || '',
+                (sub && sub.status) || ''
+            ]);
+        });
+        var csv = rows.map(function (r) {
+            return r.map(function (cell) {
+                return '"' + String(cell).replace(/"/g, '""') + '"';
+            }).join(',');
+        }).join('\r\n');
+        var blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'pitthu-subscriptions-' + (window.SaSalesUtils ? window.SaSalesUtils.getIstDateString() : 'export') + '.csv';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast('Subscriptions CSV exported.', 'success');
+    }
+
     /** Render Billing & Agreements Tab Table */
     function renderBillingTab() {
+        renderSubscriptionsTable();
         var tbody = document.getElementById('sa-agreements-tbody');
         if (!tbody) return;
 
@@ -4007,6 +4631,71 @@ window.saAuth = auth;
             });
         }
 
+        // Funnel click filter
+        var funnelBar = document.getElementById('sa-funnel-bar');
+        if (funnelBar) {
+            funnelBar.addEventListener('click', function (e) {
+                var step = e.target.closest('.sa-funnel-step');
+                if (!step) return;
+                var stKey = step.getAttribute('data-stage-filter');
+                if (!stKey) return;
+                state.stageFilter = (state.stageFilter === stKey) ? 'all' : stKey;
+                renderDashboard();
+            });
+        }
+
+        // Dashboard Today's Follow-ups delegation
+        var followupsPanel = document.getElementById('sa-followups-panel');
+        if (followupsPanel) {
+            followupsPanel.addEventListener('click', function (e) {
+                var copyBtn = e.target.closest('.sa-copy-btn');
+                if (copyBtn) {
+                    var txt = copyBtn.getAttribute('data-copy-text') || '';
+                    if (txt && navigator.clipboard) navigator.clipboard.writeText(txt).then(function () { showToast('Phone copied.', 'success'); }).catch(function () {});
+                    return;
+                }
+                var openTrigger = e.target.closest('.sa-followup-open-btn, .sa-followup-inspect');
+                if (openTrigger) {
+                    e.preventDefault();
+                    var lid = openTrigger.getAttribute('data-lead-id');
+                    if (lid) viewLeadDetails(lid);
+                }
+            });
+        }
+
+        // Leads filter listeners
+        var lStatusEl = document.getElementById('sa-leads-filter-status');
+        var lSourceEl = document.getElementById('sa-leads-filter-source');
+        var lOverdueEl = document.getElementById('sa-leads-filter-overdue');
+        var lShowTestEl = document.getElementById('sa-leads-show-test');
+        if (lStatusEl) lStatusEl.addEventListener('change', function () { saLeadsState.status = this.value; renderLeadsTab(); });
+        if (lSourceEl) lSourceEl.addEventListener('change', function () { saLeadsState.source = this.value; renderLeadsTab(); });
+        if (lOverdueEl) lOverdueEl.addEventListener('change', function () { saLeadsState.overdueOnly = !!this.checked; renderLeadsTab(); });
+        if (lShowTestEl) lShowTestEl.addEventListener('change', function () {
+            saLeadsState.showTest = !!this.checked;
+            updateLeadsMetrics();
+            renderFollowupsPanel();
+            renderLeadsTab();
+        });
+
+        // Billing subscriptions table + CSV export
+        var subsTbody = document.getElementById('sa-subscriptions-tbody');
+        var exportCsvBtn = document.getElementById('sa-btn-export-subs-csv');
+        if (subsTbody) {
+            subsTbody.addEventListener('click', function (e) {
+                var btn = e.target.closest('.sa-btn-manage-sub');
+                if (btn) {
+                    var sid = btn.getAttribute('data-school-id');
+                    if (sid) openSchoolPulseDrawer(sid);
+                }
+            });
+        }
+        if (exportCsvBtn) {
+            exportCsvBtn.addEventListener('click', function () {
+                exportSubscriptionsCsv();
+            });
+        }
+
         // Search input
         var searchInput = document.getElementById('sa-search');
         if (searchInput) {
@@ -4034,6 +4723,7 @@ window.saAuth = auth;
             showToast('Loading database from Cloud Firestore...', 'info');
             await ensureDataLoaded();
             initLeadsListener();
+            initSubscriptionsListener();
             renderDashboard();
             fetchPulseData(false);
         } else {

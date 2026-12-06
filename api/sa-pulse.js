@@ -16,6 +16,10 @@
 
 const { getFirebaseAdmin, getDb } = require('./_lib/firebase-admin');
 const {
+  computeActivationStage,
+  computeCallTodayEntry
+} = require('../js/sa-sales-utils');
+const {
   getIstDateString,
   shiftIstDateString,
   parseAnyTimestampMs,
@@ -224,7 +228,7 @@ async function computeTenantMetrics(db, adm, tenantId, platformHealthData, nowMs
     feeLogSnap,
     studentCountSnap,
     studentLatestSnap,
-    attMonthSnap,
+    attMonthRefs,
     examAuditSnap
   ] = await Promise.all([
     tenantRef.get().catch(() => null),
@@ -248,10 +252,8 @@ async function computeTenantMetrics(db, adm, tenantId, platformHealthData, nowMs
       .get()
       .catch(() => null),
     tenantRef.collection('attendance_months')
-      .orderBy(FieldPath.documentId(), 'desc')
-      .limit(1)
-      .get()
-      .catch(() => null),
+      .listDocuments()
+      .catch(() => []),
     tenantRef.collection('exam_audit_log')
       .orderBy('timestamp', 'desc')
       .limit(1)
@@ -408,15 +410,38 @@ async function computeTenantMetrics(db, adm, tenantId, platformHealthData, nowMs
     studentsCount = tenantData.students.length;
   }
 
-  // 4. Attendance latest timestamp
+  // 4. Attendance latest timestamp (avoid descending documentId scan which Firestore rejects)
   let lastAttendanceMs = null;
-  if (attMonthSnap && !attMonthSnap.empty) {
-    const aDoc = attMonthSnap.docs[0];
-    const ad = aDoc.data() || {};
-    const recordDate = Array.isArray(ad.records) && ad.records.length > 0
-      ? ad.records[ad.records.length - 1].date
-      : null;
-    lastAttendanceMs = maxTimestampMs([ad.updatedAt, ad.createdAt, recordDate, aDoc.id]);
+  const sortedAttRefs = Array.isArray(attMonthRefs)
+    ? attMonthRefs.slice().sort((a, b) => String(b.id).localeCompare(String(a.id)))
+    : [];
+  const latestAttRef = sortedAttRefs[0] || null;
+  if (latestAttRef) {
+    try {
+      const aDoc = await latestAttRef.get().catch(() => null);
+      if (aDoc && aDoc.exists) {
+        const ad = aDoc.data() || {};
+        const recordDate = Array.isArray(ad.records) && ad.records.length > 0
+          ? ad.records[ad.records.length - 1].date
+          : null;
+        lastAttendanceMs = maxTimestampMs([ad.updatedAt, ad.createdAt, recordDate, aDoc.id]);
+      }
+      if (lastAttendanceMs === null) {
+        const classesSnap = await latestAttRef.collection('classes').limit(5).get().catch(() => null);
+        if (classesSnap && !classesSnap.empty) {
+          classesSnap.forEach(cSnap => {
+            const cd = cSnap.data() || {};
+            const recLast = Array.isArray(cd.records) && cd.records.length > 0
+              ? cd.records[cd.records.length - 1].date
+              : null;
+            lastAttendanceMs = maxTimestampMs([lastAttendanceMs, cd.updatedAt, cd.createdAt, recLast, latestAttRef.id]);
+          });
+        }
+      }
+      if (lastAttendanceMs === null) {
+        lastAttendanceMs = maxTimestampMs([latestAttRef.id]);
+      }
+    } catch (_) {}
   }
   if (lastAttendanceMs === null) {
     const currentYm = todayStr.slice(0, 7);
@@ -483,7 +508,7 @@ async function computeTenantMetrics(db, adm, tenantId, platformHealthData, nowMs
   };
 }
 
-function projectSchoolPulse(schoolDoc, tenantMetrics, canonicalDocId, includeDetails, nowMs) {
+function projectSchoolPulse(schoolDoc, tenantMetrics, canonicalDocId, includeDetails, nowMs, subData) {
   const healthObj = computeHealthStatus(tenantMetrics.rawSignals, schoolDoc, nowMs);
   const whatStopped = computeWhatStopped(tenantMetrics.rawSignals, nowMs);
 
@@ -502,6 +527,7 @@ function projectSchoolPulse(schoolDoc, tenantMetrics, canonicalDocId, includeDet
     email: schoolDoc.email || schoolDoc.admin_email || '',
     admin_name: schoolDoc.admin_name || schoolDoc.principal_name || schoolDoc.contact_name || '',
     created_at: schoolDoc.created_at || null,
+    referral_code: schoolDoc.referral_code || (schoolDoc.referral_attribution && schoolDoc.referral_attribution.code) || null,
     health: healthObj.status,
     healthLabel: healthObj.label,
     healthRank: healthObj.sortRank,
@@ -530,6 +556,12 @@ function projectSchoolPulse(schoolDoc, tenantMetrics, canonicalDocId, includeDet
     isMigrated: tenantMetrics.isMigrated,
     storageCheckedAt: tenantMetrics.storageCheckedAt
   };
+
+  const stageObj = computeActivationStage(item, subData || null, nowMs);
+  item.stage = stageObj.stage;
+  item.stageLabel = stageObj.label;
+  item.stageColor = stageObj.color;
+  item.stageRank = stageObj.rank;
 
   if (includeDetails) {
     item.daily30 = tenantMetrics.daily30;
@@ -579,9 +611,11 @@ module.exports = async function handler(req, res) {
       const resolvedTenantId = raw.tenant_id || raw.tenantId || raw.school_id || sSnap.id;
       const sData = Object.assign({}, raw, { doc_id: sSnap.id, id: sSnap.id, school_id: resolvedTenantId });
       const phSnap = await db.collection('platform_health').doc(resolvedTenantId).get().catch(() => null);
+      const subSnap = await db.collection('sa_subscriptions').doc(resolvedTenantId).get().catch(() => null);
       const phData = phSnap && phSnap.exists ? phSnap.data() : null;
+      const subData = subSnap && subSnap.exists ? subSnap.data() : null;
       const tMetrics = await computeTenantMetrics(db, adm, resolvedTenantId, phData, nowMs);
-      const schoolPulse = projectSchoolPulse(sData, tMetrics, sSnap.id, true, nowMs);
+      const schoolPulse = projectSchoolPulse(sData, tMetrics, sSnap.id, true, nowMs, subData);
 
       const payload = {
         success: true,
@@ -593,15 +627,20 @@ module.exports = async function handler(req, res) {
       return res.status(200).json(payload);
     }
 
-    // Load all schools & platform_health docs
-    const [schoolsSnap, phCollSnap] = await Promise.all([
+    // Load all schools, platform_health & sa_subscriptions docs
+    const [schoolsSnap, phCollSnap, subsCollSnap] = await Promise.all([
       db.collection('schools').get(),
-      db.collection('platform_health').get().catch(() => null)
+      db.collection('platform_health').get().catch(() => null),
+      db.collection('sa_subscriptions').get().catch(() => null)
     ]);
 
     const phMap = new Map();
     if (phCollSnap && !phCollSnap.empty) {
       phCollSnap.forEach(docSnap => phMap.set(docSnap.id, docSnap.data() || {}));
+    }
+    const subMap = new Map();
+    if (subsCollSnap && !subsCollSnap.empty) {
+      subsCollSnap.forEach(docSnap => subMap.set(docSnap.id, docSnap.data() || {}));
     }
 
     const schoolDocs = [];
@@ -632,7 +671,7 @@ module.exports = async function handler(req, res) {
     const results = schoolDocs.map(sd => {
       const tm = tenantMetricsMap.get(sd.school_id);
       const canonicalDocId = canonicalDocByTenant.get(sd.school_id) || sd.doc_id;
-      return projectSchoolPulse(sd, tm, canonicalDocId, false, nowMs);
+      return projectSchoolPulse(sd, tm, canonicalDocId, false, nowMs, subMap.get(sd.school_id) || null);
     });
 
     // Persist platform_health/{tenantId}.pulse once per canonical non-archived tenant
@@ -661,20 +700,46 @@ module.exports = async function handler(req, res) {
     // Deduplicate same-tenant entries for health card counts & Call Today list
     const nonArchivedUnique = results.filter(r => !r.archived && !r.isDuplicateAlias);
 
+    const nonTestUnique = nonArchivedUnique.filter(r => r.health !== 'test');
+    const funnelCounts = {
+      trial_created: 0,
+      setup: 0,
+      activated: 0,
+      paid: 0,
+      renewal_due: 0,
+      lapsed: 0
+    };
+    nonTestUnique.forEach(r => {
+      if (r.stage && funnelCounts[r.stage] !== undefined) funnelCounts[r.stage] += 1;
+    });
+
     const summary = {
       total: nonArchivedUnique.length,
-      nonTestTotal: nonArchivedUnique.filter(r => r.health !== 'test').length,
+      nonTestTotal: nonTestUnique.length,
       active: nonArchivedUnique.filter(r => r.health === 'active').length,
       slowing: nonArchivedUnique.filter(r => r.health === 'slowing').length,
       at_risk: nonArchivedUnique.filter(r => r.health === 'at_risk').length,
       dormant: nonArchivedUnique.filter(r => r.health === 'dormant').length,
-      test: nonArchivedUnique.filter(r => r.health === 'test').length
+      test: nonArchivedUnique.filter(r => r.health === 'test').length,
+      funnel: funnelCounts
     };
 
     const duplicates = findDuplicateSchoolGroups(results);
-    const callToday = nonArchivedUnique
-      .filter(r => r.health === 'slowing' || r.health === 'at_risk')
-      .sort((a, b) => (b.studentsCount || 0) - (a.studentsCount || 0));
+    const callToday = [];
+    nonTestUnique.forEach(r => {
+      const ct = computeCallTodayEntry(r, r, subMap.get(r.school_id) || null, nowMs);
+      if (ct) {
+        callToday.push(Object.assign({}, r, {
+          callPriority: ct.priority,
+          callBucket: ct.bucket,
+          callReason: ct.reason
+        }));
+      }
+    });
+    callToday.sort((a, b) => {
+      if (a.callPriority !== b.callPriority) return a.callPriority - b.callPriority;
+      return (b.studentsCount || 0) - (a.studentsCount || 0);
+    });
 
     const payload = {
       success: true,
