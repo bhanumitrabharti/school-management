@@ -113,7 +113,7 @@ if (!fs.existsSync(versionJsonPath)) {
       ...fs.readdirSync(path.join(__dirname, 'js')).filter(f => f.endsWith('.js')).map(f => 'js/' + f)
     ];
 
-    const vPattern = /\bv\d{2,}\b/gi;
+    const vPattern = /\bv\d{2,}(?:\.\d+)?\b/gi;
     let staleCount = 0;
     specificScanFiles.forEach(relPath => {
       const fullPath = path.join(__dirname, relPath);

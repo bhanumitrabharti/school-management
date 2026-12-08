@@ -1956,7 +1956,7 @@
           <div class="sa-card" style="padding:0; overflow:hidden;">
             <div style="padding:16px; border-bottom:1px solid rgba(255,255,255,0.08); display:flex; justify-content:space-between; align-items:center;">
               <div style="font-weight:600; font-size:14px;">Tenant Document Sizes &amp; Migration Status</div>
-              <div style="font-size:12px; color:rgba(255,255,255,0.5);">Target: &lt; 500 KB | Warn: &gt; 600 KB | Hard Limit: 1,024 KB</div>
+              <div class="sa-section-muted" style="font-size:12px;">Target: &lt; 500 KB | Warn: &gt; 600 KB | Hard Limit: 1,024 KB</div>
             </div>
             <div class="table-container" style="overflow-x:auto;">
               <table class="data-table" id="sa-storage-health-table" style="width:100%;">
@@ -1973,6 +1973,38 @@
                 </thead>
                 <tbody id="sa-storage-health-tbody">
                   <tr><td colspan="7" style="text-align:center; padding:32px; color:rgba(255,255,255,0.4);">Click "Run Storage Check" to load metrics.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Recent Client Errors Card (v97.2) -->
+          <div class="sa-table-card" id="sa-client-errors-card" style="margin-top:24px;">
+            <div style="padding:16px 20px; border-bottom:1px solid rgba(148,163,184,0.16); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+              <div>
+                <div class="sa-reg-kv-val" style="font-size:14px; font-weight:700;">Recent Client Errors (Last 20)</div>
+                <div class="sa-section-muted" style="font-size:12px; margin-top:2px;">Non-PII client login, listener, and stale-cache beacons (30-day TTL).</div>
+              </div>
+              <button class="btn btn-sm btn-outline" id="btn-refresh-client-errors" style="display:inline-flex; align-items:center; gap:6px;">
+                <span class="material-icons-round" style="font-size:15px;">refresh</span>
+                Refresh Errors
+              </button>
+            </div>
+            <div class="table-container" style="overflow-x:auto;">
+              <table class="sa-table" id="sa-client-errors-table">
+                <thead>
+                  <tr>
+                    <th>Time (IST)</th>
+                    <th>School</th>
+                    <th>Stage</th>
+                    <th>Error Code</th>
+                    <th>Version</th>
+                    <th>Role</th>
+                    <th>Browser / Device</th>
+                  </tr>
+                </thead>
+                <tbody id="sa-client-errors-tbody">
+                  <tr><td colspan="7" class="sa-section-muted" style="text-align:center; padding:24px;">Open Storage Health or click Refresh Errors to load recent beacons.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -2614,12 +2646,12 @@
 
   <!-- ==================== SCRIPTS ==================== -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/bcryptjs/2.4.3/bcrypt.min.js"></script>
-  <script src="js/auth-utils.js?v=v97"></script>
-  <script src="js/vendor-qrcode.min.js?v=v97"></script>
-  <script src="js/sa-sales-utils.js?v=v97"></script>
+  <script src="js/auth-utils.js?v=v97.2"></script>
+  <script src="js/vendor-qrcode.min.js?v=v97.2"></script>
+  <script src="js/sa-sales-utils.js?v=v97.2"></script>
   <script type="module" src="https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js"></script>
   <script type="module" src="https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js"></script>
-  <script type="module" src="js/super-admin.js?v=v97"></script>
+  <script type="module" src="js/super-admin.js?v=v97.2"></script>
 
   <!-- Modal: Registration Detail -->
   <div class="sa-modal-overlay" id="sa-modal-reg-detail">

@@ -4,7 +4,7 @@
  * ===================================================
  */
 
-const BUILD_VERSION = 'v97';
+const BUILD_VERSION = 'v97.2';
 const CACHE_NAME = `erp-cache-${BUILD_VERSION}`;
 
 // Assets to pre-cache on service worker install
@@ -69,7 +69,8 @@ self.addEventListener('activate', (e) => {
     caches.keys().then((keys) => {
       return Promise.all(
         keys.map((key) => {
-          if (key !== CACHE_NAME) {
+          var lowerKey = String(key || '').toLowerCase();
+          if (key !== CACHE_NAME && (lowerKey.indexOf('erp-cache-') === 0 || lowerKey.indexOf('pitthu') !== -1 || lowerKey.indexOf('ctrl-shift') !== -1)) {
             console.log(`[Service Worker ${BUILD_VERSION}] Deleting old cache:`, key);
             return caches.delete(key);
           }

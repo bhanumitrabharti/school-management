@@ -59,6 +59,7 @@ function createEnvironment() {
   const activeListeners = [];
   const stub = () => {};
 
+  let getDocShouldFail = false;
   const mockFirestore = {
     doc: (db, ...parts) => ({ type: 'doc', path: parts.join('/') }),
     collection: (db, ...parts) => ({ type: 'collection', path: parts.join('/') }),
@@ -80,10 +81,17 @@ function createEnvironment() {
         listenerObj.unsubscribed = true;
       };
     },
-    getDoc: async (docRef) => ({
-      exists: () => true,
-      data: () => ({ schoolId: 'test_school' })
-    })
+    getDoc: async (docRef) => {
+      if (getDocShouldFail) {
+        const err = new Error('Simulated getDoc failure');
+        err.code = 'unavailable';
+        throw err;
+      }
+      return {
+        exists: () => true,
+        data: () => ({ schoolId: 'test_school', settings: { schoolName: 'Test School' } })
+      };
+    }
   };
 
   let tokenRefreshShouldThrow = false;
@@ -178,13 +186,14 @@ function createEnvironment() {
     arrayUnion: stub,
     runTransaction: stub,
     signInWithEmailAndPassword: stub,
-    signOut: stub,
+    signOut: () => Promise.resolve(),
     setPersistence: stub,
     browserSessionPersistence: stub,
     ref: stub,
     uploadBytes: stub,
     getDownloadURL: stub,
-    deleteObject: stub
+    deleteObject: stub,
+    fetch: () => Promise.resolve({ ok: true, json: async () => ({ ok: true }) })
   };
 
   sandbox.window = sandbox;
@@ -197,10 +206,13 @@ function createEnvironment() {
 
   const app = sandbox.window.SchoolApp;
   let loginPageCalls = 0;
+  const toasts = [];
   app.showLoginPage = function() {
     loginPageCalls++;
   };
-  app.showToast = stub;
+  app.showToast = function(msg, type) {
+    toasts.push({ msg, type });
+  };
   app.showLoader = stub;
   app.hideLoader = stub;
   app.updateConnectionIndicator = stub;
@@ -228,6 +240,8 @@ function createEnvironment() {
     setVirtualTime: (t) => { virtualTime = t; },
     getVirtualTime: () => virtualTime,
     getLoginPageCalls: () => loginPageCalls,
+    getToasts: () => toasts,
+    setGetDocFail: (val) => { getDocShouldFail = val; },
     setTokenRefreshThrow: (val) => { tokenRefreshShouldThrow = val; },
     getTokenRefreshCount: () => tokenRefreshCount
   };
@@ -252,7 +266,7 @@ async function runAllTests() {
   // =========================================================================
   console.log('\n--- Scenario A: Cache snapshot followed by permission-denied stops after 3 retries ---');
   {
-    // A1: Tenant Root Listener
+    // A1: Tenant Root Listener (v97.2 fail-closed immediately on permission-denied)
     const env = createEnvironment();
     let initPromiseResolved = false;
     let initResult = null;
@@ -266,60 +280,22 @@ async function runAllTests() {
 
     // Cache snapshot arrives (fromCache: true)
     l1.onNext({ metadata: { fromCache: true }, exists: () => false, data: () => null });
-    assert.strictEqual(env.app._tenantRetryCount || 0, 0, 'Retry counter not reset to 0 by cache snapshot');
+    assert.strictEqual(env.app._tenantRetryCount || 0, 0, 'Retry counter stays 0');
 
-    // Permission-denied error occurs -> schedules attempt 1
+    // Permission-denied error occurs -> immediate fail-closed (0 retries)
     l1.onError({ code: 'permission-denied' });
-    assert.strictEqual(env.app._tenantRetryCount, 1, 'Attempt 1 scheduled, retryCount=1');
-    assert.strictEqual(env.getLoginPageCalls(), 0, 'Not logged out yet on attempt 1');
-
-    // Advance 1000ms -> attempt 1 runs
-    await env.advanceTimers(1000);
-    assert.strictEqual(env.activeListeners.length, 2, '2nd listener attached on attempt 1');
-    let l2 = env.getLatestListener();
-
-    // Cache snapshot arrives again
-    l2.onNext({ metadata: { fromCache: true }, exists: () => false, data: () => null });
-    assert.strictEqual(env.app._tenantRetryCount, 1, 'Counter NOT reset on cache snapshot');
-
-    // Error again -> schedules attempt 2
-    l2.onError({ code: 'permission-denied' });
-    assert.strictEqual(env.app._tenantRetryCount, 2, 'Attempt 2 scheduled, retryCount=2');
-    assert.strictEqual(env.getLoginPageCalls(), 0, 'Not logged out yet on attempt 2');
-
-    // Advance 2000ms -> attempt 2 runs
-    await env.advanceTimers(2000);
-    assert.strictEqual(env.activeListeners.length, 3, '3rd listener attached on attempt 2');
-    let l3 = env.getLatestListener();
-
-    // Cache snapshot arrives again
-    l3.onNext({ metadata: { fromCache: true }, exists: () => false, data: () => null });
-    assert.strictEqual(env.app._tenantRetryCount, 2, 'Counter NOT reset on cache snapshot');
-
-    // Error again -> schedules attempt 3
-    l3.onError({ code: 'permission-denied' });
-    assert.strictEqual(env.app._tenantRetryCount, 3, 'Attempt 3 scheduled, retryCount=3');
-    assert.strictEqual(env.getLoginPageCalls(), 0, 'Not logged out yet on attempt 3');
-
-    // Advance 4000ms -> attempt 3 runs
-    await env.advanceTimers(4000);
-    assert.strictEqual(env.activeListeners.length, 4, '4th listener attached on attempt 3');
-    let l4 = env.getLatestListener();
-
-    // Cache snapshot arrives again
-    l4.onNext({ metadata: { fromCache: true }, exists: () => false, data: () => null });
-
-    // Error again -> retryCount is 3, cannot retry anymore! Calls _failTenantSession
-    l4.onError({ code: 'permission-denied' });
-    assert.strictEqual(env.getLoginPageCalls(), 1, 'showLoginPage called after 3 retries exhausted');
-    await Promise.resolve(); // flush microtask queue for promise resolution
+    assert.strictEqual(env.app._tenantRetryCount || 0, 0, 'v97.2: 0 retries on tenant permission-denied');
+    assert.strictEqual(l1.unsubscribed, true, 'Listener unsubscribed immediately');
+    assert.strictEqual(env.getLoginPageCalls(), 1, 'showLoginPage called immediately');
+    assert.ok(env.getToasts().some(t => t.msg === 'Session not authorised. Please sign in again.'), 'Expected unauthorised toast emitted');
+    await Promise.resolve();
     assert.strictEqual(initPromiseResolved, true, 'initTenantStore promise resolved');
     assert.strictEqual(initResult, false, 'initTenantStore resolved false on failure');
 
-    // Advance time further: ensure no unbounded loop
-    await env.advanceTimers(10000);
-    assert.strictEqual(env.activeListeners.length, 4, 'No further listeners attached after failure');
-    recordPass('A1: Tenant retry stops after exactly 3 retries and logs out');
+    // Advance time further: ensure no retry loop or watchdog fires
+    await env.advanceTimers(50000);
+    assert.strictEqual(env.activeListeners.length, 1, 'No further listeners attached after fail-closed');
+    recordPass('A1: Tenant permission-denied fails closed immediately (0 retries, clear toast)');
   }
 
   {
@@ -410,30 +386,18 @@ async function runAllTests() {
   // =========================================================================
   console.log('\n--- Scenario B: Token refresh throws on attempt 1 -> attempt 2 still scheduled ---');
   {
-    // B1: Tenant
+    // B1: Tenant unauthenticated error fails closed immediately (0 retries)
     const env = createEnvironment();
-    env.app.initTenantStore('test_school', true);
+    let resB1 = null;
+    env.app.initTenantStore('test_school', true).then(r => { resB1 = r; });
     let l1 = env.getLatestListener();
 
-    l1.onError({ code: 'permission-denied' });
-    assert.strictEqual(env.app._tenantRetryCount, 1, 'Attempt 1 scheduled');
-
-    // Force token refresh to reject on attempt 1
-    env.setTokenRefreshThrow(true);
-
-    // Advance 1000ms -> attempt 1 fails during token refresh
-    await env.advanceTimers(1000);
-
-    // Catch block must schedule attempt 2 (no dead-end)
-    assert.strictEqual(env.app._tenantRetryCount, 2, 'Attempt 2 scheduled after attempt 1 catch block');
-    assert.strictEqual(env.getLoginPageCalls(), 0, 'Not logged out yet');
-
-    // Token refresh recovers on attempt 2
-    env.setTokenRefreshThrow(false);
-    await env.advanceTimers(2000);
-
-    assert.strictEqual(env.activeListeners.length, 2, 'Attempt 2 successfully re-attached listener');
-    recordPass('B1: Tenant token refresh throw on attempt 1 recovers to attempt 2');
+    l1.onError({ code: 'unauthenticated' });
+    assert.strictEqual(env.app._tenantRetryCount || 0, 0, '0 retries on unauthenticated');
+    assert.strictEqual(env.getLoginPageCalls(), 1, 'Immediate logout on unauthenticated');
+    await Promise.resolve();
+    assert.strictEqual(resB1, false, 'initTenantStore resolved false');
+    recordPass('B1: Tenant unauthenticated error fails closed immediately');
   }
 
   {
@@ -483,26 +447,18 @@ async function runAllTests() {
   // =========================================================================
   console.log('\n--- Scenario C: Server snapshot after denial resets retry counter ---');
   {
-    // C1: Tenant
+    // C1: Tenant stalled Listen triggers 12s one-shot getDocFromServer fallback and resolves true
     const env = createEnvironment();
-    env.app.initTenantStore('test_school', true);
-    let l1 = env.getLatestListener();
+    let resC1 = null;
+    env.app.initTenantStore('test_school', true).then(r => { resC1 = r; });
+    assert.strictEqual(env.activeListeners.length, 1, 'Listener attached');
 
-    l1.onError({ code: 'permission-denied' });
-    assert.strictEqual(env.app._tenantRetryCount, 1, 'Attempt 1 scheduled');
-
-    await env.advanceTimers(1000);
-    let l2 = env.getLatestListener();
-
-    // Server snapshot arrives (fromCache: false)
-    l2.onNext({
-      metadata: { fromCache: false },
-      exists: () => true,
-      data: () => ({ settings: { schoolName: 'Test School' } })
-    });
-
-    assert.strictEqual(env.app._tenantRetryCount, 0, 'Retry counter successfully reset to 0 on server snapshot');
-    recordPass('C1: Tenant server snapshot resets _tenantRetryCount to 0');
+    // No snapshot arrives; advance 12s to fire one-shot fallback
+    await env.advanceTimers(12000);
+    await Promise.resolve();
+    assert.strictEqual(resC1, true, 'initTenantStore resolved true via 12s server fallback');
+    assert.strictEqual(env.getLoginPageCalls(), 0, 'Not logged out');
+    recordPass('C1: Tenant stalled Listen resolves via 12s getDocFromServer fallback');
   }
 
   {
@@ -558,7 +514,7 @@ async function runAllTests() {
   // =========================================================================
   console.log('\n--- Scenario D: Denial after 20s window & role restrictions ---');
   {
-    // D1: Tenant denial after 20s auth window
+    // D1: Tenant denial after 20s auth window triggers immediate logout (0 retries)
     const env = createEnvironment();
     env.app._lastAuthSuccessTimestamp = env.getVirtualTime() - 25000; // 25s ago
     env.app.initTenantStore('test_school', true);
@@ -566,11 +522,11 @@ async function runAllTests() {
 
     l1.onError({ code: 'permission-denied' });
 
-    assert.strictEqual(env.getLoginPageCalls(), 1, 'Immediate logout called when outside 20s window');
+    assert.strictEqual(env.getLoginPageCalls(), 1, 'Immediate logout called on permission-denied');
     assert.strictEqual(env.app._tenantRetryCount || 0, 0, 'No retry incremented');
 
-    await env.advanceTimers(10000);
-    assert.strictEqual(env.activeListeners.length, 1, 'No new listeners attached');
+    await env.advanceTimers(50000);
+    assert.strictEqual(env.activeListeners.length, 1, 'No new listeners attached and no watchdog loop');
     recordPass('D1: Tenant denial outside 20s window triggers immediate logout (0 retries)');
   }
 

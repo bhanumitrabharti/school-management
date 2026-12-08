@@ -6398,56 +6398,63 @@ window.saAuth = auth;
         }
     }
 
-    // Modal Close and Button Listeners
-    document.addEventListener('DOMContentLoaded', function () {
-        var btnRef = document.getElementById('sa-btn-referral-codes');
-        var modalRef = document.getElementById('sa-modal-referral-codes');
-        if (btnRef && modalRef) {
-            setOverlayOpen(modalRef, false);
-            btnRef.addEventListener('click', function () {
-                setOverlayOpen(modalRef, true);
-                loadReferralCodes();
-            });
-            document.getElementById('sa-ref-codes-close')?.addEventListener('click', function () { setOverlayOpen(modalRef, false); });
-            document.getElementById('sa-ref-codes-dismiss')?.addEventListener('click', function () { setOverlayOpen(modalRef, false); });
-            modalRef.addEventListener('click', function (e) { if (e.target === modalRef) setOverlayOpen(modalRef, false); });
+    async function loadClientErrorsCard() {
+        var tbody = document.getElementById('sa-client-errors-tbody');
+        if (!tbody) return;
+        tbody.innerHTML = '<tr><td colspan="7" class="sa-section-muted" style="text-align:center; padding:24px;">Loading recent client errors...</td></tr>';
+        try {
+            var docs = [];
+            try {
+                var snap = await getDocs(query(collection(db, 'client_errors'), orderBy('createdAt', 'desc'), limit(20)));
+                snap.forEach(function(d) { docs.push({ id: d.id, data: d.data() || {} }); });
+            } catch (orderedErr) {
+                var fallbackSnap = await getDocs(query(collection(db, 'client_errors'), limit(50)));
+                fallbackSnap.forEach(function(d) { docs.push({ id: d.id, data: d.data() || {} }); });
+                docs.sort(function(a, b) {
+                    var ta = a.data.createdAt && typeof a.data.createdAt.toMillis === 'function' ? a.data.createdAt.toMillis() : 0;
+                    var tb = b.data.createdAt && typeof b.data.createdAt.toMillis === 'function' ? b.data.createdAt.toMillis() : 0;
+                    return tb - ta;
+                });
+                docs = docs.slice(0, 20);
+            }
+
+            if (docs.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="7" class="sa-section-muted" style="text-align:center; padding:24px;">No client error beacons logged in the last 30 days.</td></tr>';
+                return;
+            }
+
+            tbody.innerHTML = docs.map(function(item) {
+                var d = item.data;
+                var tsStr = '—';
+                if (d.createdAt && typeof d.createdAt.toDate === 'function') {
+                    tsStr = d.createdAt.toDate().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'short', timeStyle: 'short' });
+                } else if (typeof d.createdAt === 'string' && d.createdAt) {
+                    tsStr = d.createdAt;
+                }
+                var stage = escapeHTML(d.stage || '—');
+                var errCode = escapeHTML(d.errorCode || '—');
+                var schoolId = escapeHTML(d.schoolId || '—');
+                var appVersion = escapeHTML(d.appVersion || '—');
+                var role = escapeHTML(d.role || '—');
+                var ua = escapeHTML(d.userAgentFamily || '—');
+                return '<tr>' +
+                    '<td style="white-space:nowrap;">' + escapeHTML(tsStr) + '</td>' +
+                    '<td><code>' + schoolId + '</code></td>' +
+                    '<td><span class="badge" style="background:rgba(245,158,11,0.14); color:#d97706;">' + stage + '</span></td>' +
+                    '<td><code>' + errCode + '</code></td>' +
+                    '<td>' + appVersion + '</td>' +
+                    '<td>' + role + '</td>' +
+                    '<td>' + ua + '</td>' +
+                '</tr>';
+            }).join('');
+        } catch (err) {
+            console.error('[Client Errors] Error loading beacons:', err);
+            tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:24px; color:#ef4444;">Failed to load client errors: ' + escapeHTML(err && err.message ? err.message : 'Check permissions') + '</td></tr>';
         }
-
-        var btnEmp = document.getElementById('sa-btn-employee-report');
-        var modalEmp = document.getElementById('sa-modal-employee-report');
-        if (btnEmp && modalEmp) {
-            setOverlayOpen(modalEmp, false);
-            btnEmp.addEventListener('click', function () {
-                setOverlayOpen(modalEmp, true);
-                loadEmployeeReport();
-            });
-            document.getElementById('sa-emp-report-close')?.addEventListener('click', function () { setOverlayOpen(modalEmp, false); });
-            document.getElementById('sa-emp-report-dismiss')?.addEventListener('click', function () { setOverlayOpen(modalEmp, false); });
-            modalEmp.addEventListener('click', function (e) { if (e.target === modalEmp) setOverlayOpen(modalEmp, false); });
-        }
-
-        var modalDetail = document.getElementById('sa-modal-reg-detail');
-        if (modalDetail) {
-            setOverlayOpen(modalDetail, false);
-            document.getElementById('sa-reg-detail-close')?.addEventListener('click', function () { setOverlayOpen(modalDetail, false); });
-            document.getElementById('sa-reg-detail-dismiss')?.addEventListener('click', function () { setOverlayOpen(modalDetail, false); });
-            modalDetail.addEventListener('click', function (e) { if (e.target === modalDetail) setOverlayOpen(modalDetail, false); });
-        }
-
-        document.getElementById('sa-btn-refresh-reg')?.addEventListener('click', function () {
-            renderRegistrationsTab();
-        });
-
-        document.getElementById('sa-reg-search')?.addEventListener('input', function () {
-            filterAndRenderRegistrationsTable();
-        });
-
-        document.getElementById('sa-reg-filter-status')?.addEventListener('change', function () {
-            filterAndRenderRegistrationsTable();
-        });
-
+    }
 
     async function renderStorageHealthTab() {
+        loadClientErrorsCard();
         var tbody = document.getElementById('sa-storage-health-tbody');
         var kpiContainer = document.getElementById('sa-storage-kpis');
         if (tbody) {
@@ -6535,8 +6542,59 @@ window.saAuth = auth;
         }
     }
 
+    // Modal Close and Button Listeners
+    document.addEventListener('DOMContentLoaded', function () {
+        var btnRef = document.getElementById('sa-btn-referral-codes');
+        var modalRef = document.getElementById('sa-modal-referral-codes');
+        if (btnRef && modalRef) {
+            setOverlayOpen(modalRef, false);
+            btnRef.addEventListener('click', function () {
+                setOverlayOpen(modalRef, true);
+                loadReferralCodes();
+            });
+            document.getElementById('sa-ref-codes-close')?.addEventListener('click', function () { setOverlayOpen(modalRef, false); });
+            document.getElementById('sa-ref-codes-dismiss')?.addEventListener('click', function () { setOverlayOpen(modalRef, false); });
+            modalRef.addEventListener('click', function (e) { if (e.target === modalRef) setOverlayOpen(modalRef, false); });
+        }
+
+        var btnEmp = document.getElementById('sa-btn-employee-report');
+        var modalEmp = document.getElementById('sa-modal-employee-report');
+        if (btnEmp && modalEmp) {
+            setOverlayOpen(modalEmp, false);
+            btnEmp.addEventListener('click', function () {
+                setOverlayOpen(modalEmp, true);
+                loadEmployeeReport();
+            });
+            document.getElementById('sa-emp-report-close')?.addEventListener('click', function () { setOverlayOpen(modalEmp, false); });
+            document.getElementById('sa-emp-report-dismiss')?.addEventListener('click', function () { setOverlayOpen(modalEmp, false); });
+            modalEmp.addEventListener('click', function (e) { if (e.target === modalEmp) setOverlayOpen(modalEmp, false); });
+        }
+
+        var modalDetail = document.getElementById('sa-modal-reg-detail');
+        if (modalDetail) {
+            setOverlayOpen(modalDetail, false);
+            document.getElementById('sa-reg-detail-close')?.addEventListener('click', function () { setOverlayOpen(modalDetail, false); });
+            document.getElementById('sa-reg-detail-dismiss')?.addEventListener('click', function () { setOverlayOpen(modalDetail, false); });
+            modalDetail.addEventListener('click', function (e) { if (e.target === modalDetail) setOverlayOpen(modalDetail, false); });
+        }
+
+        document.getElementById('sa-btn-refresh-reg')?.addEventListener('click', function () {
+            renderRegistrationsTab();
+        });
+
+        document.getElementById('sa-reg-search')?.addEventListener('input', function () {
+            filterAndRenderRegistrationsTable();
+        });
+
+        document.getElementById('sa-reg-filter-status')?.addEventListener('change', function () {
+            filterAndRenderRegistrationsTable();
+        });
+
         document.getElementById('btn-refresh-storage-health')?.addEventListener('click', function() {
             renderStorageHealthTab();
+        });
+        document.getElementById('btn-refresh-client-errors')?.addEventListener('click', function() {
+            loadClientErrorsCard();
         });
 
         document.getElementById('sa-btn-create-ref-code')?.addEventListener('click', async function () {

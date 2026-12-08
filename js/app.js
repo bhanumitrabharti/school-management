@@ -55,7 +55,7 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v97';
+window.APP_VERSION = window.APP_VERSION || 'v97.2';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
@@ -343,7 +343,53 @@ window.SchoolApp = {
   lastCleanTab: 'settings',
   onSaveSuccessNavigate: null,
 
-  // ---------- Data Persistence ----------
+  // ---------- Client Error Beacon (No PII) ----------
+  getUserAgentFamily: function() {
+    try {
+      var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+      var s = ua.toLowerCase();
+      var browser = 'Other';
+      if (s.indexOf('edg/') !== -1) browser = 'Edge';
+      else if (s.indexOf('; wv)') !== -1) browser = 'AndroidWebView';
+      else if (s.indexOf('firefox') !== -1) browser = 'Firefox';
+      else if (s.indexOf('chrome') !== -1 || s.indexOf('crios') !== -1) browser = 'Chrome';
+      else if (s.indexOf('safari') !== -1) browser = 'Safari';
+      var os = 'Other';
+      if (s.indexOf('android') !== -1) os = 'Android';
+      else if (s.indexOf('iphone') !== -1 || s.indexOf('ipad') !== -1) os = 'iOS';
+      else if (s.indexOf('windows') !== -1) os = 'Windows';
+      else if (s.indexOf('mac os') !== -1 || s.indexOf('macintosh') !== -1) os = 'macOS';
+      else if (s.indexOf('linux') !== -1) os = 'Linux';
+      return browser + '/' + os;
+    } catch (e) {
+      return 'Other';
+    }
+  },
+
+  logClientError: function(stage, errorCode, opts) {
+    try {
+      if (typeof fetch !== 'function') return;
+      var sid = (opts && opts.schoolId) || (this.store && this.store.currentSchoolId) || (this.matchedSchool && this.matchedSchool.school_id) || 'unknown';
+      var role = (opts && opts.role) || (this.currentUser && this.currentUser.role) || (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('erp_active_role')) || 'unknown';
+      var payload = {
+        schoolId: String(sid).slice(0, 64),
+        role: String(role).slice(0, 16),
+        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v97.2').slice(0, 24),
+        stage: String(stage || 'unknown').slice(0, 40),
+        errorCode: String(errorCode || 'unknown').slice(0, 80),
+        userAgentFamily: this.getUserAgentFamily()
+      };
+      fetch('/api/client-log', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        keepalive: true
+      }).catch(function() {});
+    } catch (e) {
+      console.warn('[ClientLog] Beacon skipped:', e && e.message);
+    }
+  },
+
   // ---------- Data Persistence ----------
   showLoader: function(message) {
     message = message || 'Loading...';
@@ -3663,6 +3709,8 @@ window.SchoolApp = {
 
   initTenantStore: function(schoolId, bypassLoader) {
     var self = this;
+    this._lastTenantAuthDenied = false;
+    this._hydratedViaFallback = false;
     if (!schoolId) return Promise.resolve(false);
     
     // Ensure only ONE tenant root listener exists at a time
@@ -3694,9 +3742,10 @@ window.SchoolApp = {
       var _lastExamsRender = 0;
       var EXAMS_RENDER_THROTTLE = 5000;
 
-      // Watchdog: stage 1 notice at 45s, retry option only at 90s. Never reload automatically.
+      // Watchdog: stage 1 notice at 45s, retry option only at 90s; one-shot server fallback at 12s.
       var _watchdogNoticeTimer = null;
       var _watchdogRetryTimer = null;
+      var _serverFallbackTimer = null;
 
       function _clearWatchdogTimers() {
         if (_watchdogNoticeTimer) {
@@ -3707,6 +3756,10 @@ window.SchoolApp = {
           clearTimeout(_watchdogRetryTimer);
           _watchdogRetryTimer = null;
         }
+        if (_serverFallbackTimer) {
+          clearTimeout(_serverFallbackTimer);
+          _serverFallbackTimer = null;
+        }
         var errEl = document.getElementById('login-error-msg');
         if (errEl && (errEl.textContent.includes('Loading is taking longer') || errEl.textContent.includes('Slow connection'))) {
           errEl.style.display = 'none';
@@ -3716,10 +3769,38 @@ window.SchoolApp = {
 
       function _startWatchdogTimers() {
         _clearWatchdogTimers();
+
+        // One-shot server REST fallback if streaming onSnapshot stays empty/stalled past 12s
+        var fallbackMs = (typeof window !== 'undefined' && typeof window.__TENANT_FALLBACK_MS__ === 'number')
+          ? window.__TENANT_FALLBACK_MS__
+          : 12000;
+        _serverFallbackTimer = setTimeout(async function() {
+          if (self.tenantInitialized || firstResolveCalled) return;
+          var serverReadFn = (window.firestore && (window.firestore.getDocFromServer || window.firestore.getDoc)) ||
+            (typeof getDocFromServer === 'function' ? getDocFromServer : (typeof getDoc === 'function' ? getDoc : null));
+          if (!serverReadFn) return;
+          try {
+            console.warn('[initTenantStore] Streaming snapshot delayed; trying one-shot server fetch for ' + schoolId);
+            var fallbackSnap = await serverReadFn(docRef);
+            if (!self.tenantInitialized && !firstResolveCalled) {
+              await _hydrateTenantDoc(fallbackSnap, true);
+            }
+          } catch (fbErr) {
+            var fbCode = fbErr && fbErr.code ? fbErr.code : '';
+            if (fbCode === 'permission-denied' || fbCode === 'unauthenticated') {
+              _handleUnauthorizedSession(fbCode);
+            } else {
+              console.warn('[initTenantStore] One-shot server fallback error:', fbErr && fbErr.message);
+              self.logClientError('tenant_fallback', fbCode || (fbErr && fbErr.name) || 'fallback_failed', { schoolId: schoolId });
+            }
+          }
+        }, fallbackMs);
+
         // Stage 1 Watchdog (45s): Friendly notice, keep waiting, do NOT show reload button
         _watchdogNoticeTimer = setTimeout(function() {
           if (!self.tenantInitialized && !firstResolveCalled) {
             console.warn('[Watchdog] 45s elapsed with no usable tenant snapshot for ' + schoolId);
+            self.logClientError('tenant_watchdog', '45s_no_usable_snapshot', { schoolId: schoolId });
             var loaderTextEl = document.querySelector('#app-loading-overlay .app-loader-text');
             if (loaderTextEl) {
               loaderTextEl.textContent = 'Loading is taking longer than usual on a slow connection — please wait…';
@@ -3736,6 +3817,7 @@ window.SchoolApp = {
         _watchdogRetryTimer = setTimeout(function() {
           if (!self.tenantInitialized && !firstResolveCalled) {
             console.warn('[Watchdog] 90s elapsed with no usable tenant snapshot for ' + schoolId);
+            self.logClientError('tenant_watchdog', '90s_retry_shown', { schoolId: schoolId });
             if (!bypassLoader) self.hideLoader();
             var errEl = document.getElementById('login-error-msg');
             if (errEl) {
@@ -3754,77 +3836,56 @@ window.SchoolApp = {
         }, 90000);
       }
 
-      function _failTenantSession(msg) {
-        console.warn('[Tenant Access] ' + (msg || 'Session expired or access unauthorized.'));
-        self.showToast('Session expired or access unauthorized. Please sign in again.', 'warning');
+      function _handleUnauthorizedSession(reasonCode) {
+        console.warn('[Tenant Access] Unauthorized (' + (reasonCode || 'permission-denied') + ') for ' + schoolId + '; stopping retries.');
+        self._lastTenantAuthDenied = true;
+        _clearWatchdogTimers();
+        self._tenantRetryCount = 0;
+        if (self.tenantListenerUnsubscribe) {
+          try { self.tenantListenerUnsubscribe(); } catch (_) {}
+          self.tenantListenerUnsubscribe = null;
+        }
+        self.tenantInitialized = false;
+        self.currentUser = null;
+        self._verifiedSchoolAccess = null;
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.removeItem('erp_active_session_uid');
+          sessionStorage.removeItem('erp_active_school_id');
+          sessionStorage.removeItem('erp_active_role');
+          sessionStorage.removeItem('erp_active_teacher_id');
+        }
+        try {
+          if (window.auth) {
+            if (typeof signOut === 'function') Promise.resolve(signOut(window.auth)).catch(function() {});
+            else if (typeof window.auth.signOut === 'function') Promise.resolve(window.auth.signOut()).catch(function() {});
+          }
+        } catch (_) {}
+
+        self.logClientError('tenant_listener', reasonCode || 'permission-denied', { schoolId: schoolId });
+        if (!bypassLoader) self.hideLoader();
         self.showLoginPage();
+        var authMsg = 'Session not authorised. Please sign in again.';
+        var errEl = document.getElementById('login-error-msg');
+        if (errEl) {
+          errEl.textContent = authMsg;
+          errEl.style.display = 'block';
+        }
+        self.showToast(authMsg, 'warning');
         if (!firstResolveCalled) {
           firstResolveCalled = true;
-          if (!bypassLoader) self.hideLoader();
           resolve(false);
         }
       }
 
-      function _scheduleTenantRetry() {
-        self._tenantRetryCount = (self._tenantRetryCount || 0) + 1;
-        var attempt = self._tenantRetryCount;
-        var delay = [1000, 2000, 4000][attempt - 1] || 1000;
-        console.warn('[Tenant Access] Permission-denied within auth window (attempt ' + attempt + '/3). Retrying in ' + delay + 'ms...');
-
-        if (self.tenantListenerUnsubscribe) {
-          try { self.tenantListenerUnsubscribe(); } catch (_) {}
-          self.tenantListenerUnsubscribe = null;
+      async function _hydrateTenantDoc(docSnap, fromFallback) {
+        if (!docSnap) return;
+        if (!firstResolveCalled && fromFallback) {
+          self._hydratedViaFallback = true;
         }
-
-        setTimeout(async function() {
-          try {
-            var fbUser = window.auth && window.auth.currentUser;
-            if (!fbUser) {
-              _failTenantSession('No authenticated user during retry; showing login.');
-              return;
-            }
-
-            // Force-refresh the ID token
-            await fbUser.getIdToken(true);
-
-            // Re-read school_access/{uid}
-            if (window.firestore && window.db) {
-              var saRef = window.firestore.doc(window.db, 'school_access', fbUser.uid);
-              var saSnap = await window.firestore.getDoc(saRef);
-              if (!saSnap || !saSnap.exists() || saSnap.data().schoolId !== schoolId) {
-                _failTenantSession('school_access record missing or mismatched on retry; showing login.');
-                return;
-              }
-            }
-
-            _attachTenantListener();
-          } catch (retryErr) {
-            console.warn('[Tenant Access] Retry error during token refresh/access check (attempt ' + attempt + '/3):', retryErr && retryErr.message);
-            var now = Date.now();
-            var stillInAuthWindow = (self._lastAuthSuccessTimestamp && (now - self._lastAuthSuccessTimestamp < 20000));
-            if (stillInAuthWindow && self._tenantRetryCount < 3) {
-              _scheduleTenantRetry();
-            } else {
-              _failTenantSession('All retries exhausted after token refresh failure.');
-            }
-          }
-        }, delay);
-      }
-
-      function _attachTenantListener() {
-        if (self.tenantListenerUnsubscribe) {
-          try { self.tenantListenerUnsubscribe(); } catch (_) {}
-          self.tenantListenerUnsubscribe = null;
+        if (docSnap.metadata && docSnap.metadata.fromCache === false) {
+          self._tenantRetryCount = 0;
         }
-
-        _startWatchdogTimers();
-
-        self.tenantListenerUnsubscribe = window.firestore.onSnapshot(docRef, { includeMetadataChanges: true }, async (docSnap) => {
-          // F1: Reset retry counter ONLY on server-confirmed snapshots
-          if (docSnap && docSnap.metadata && docSnap.metadata.fromCache === false) {
-            self._tenantRetryCount = 0;
-          }
-        self.updateConnectionIndicator(docSnap.metadata.fromCache);
+        self.updateConnectionIndicator(docSnap.metadata ? !!docSnap.metadata.fromCache : false);
 
         var parsed = null;
         var docExists = docSnap.exists();
@@ -3834,7 +3895,7 @@ window.SchoolApp = {
 
         // SAFEGUARD: Never auto-create or overwrite tenant document from a client onSnapshot event.
         if (!docExists) {
-          if (docSnap.metadata && docSnap.metadata.fromCache === false) {
+          if (fromFallback || (docSnap.metadata && docSnap.metadata.fromCache === false)) {
             console.warn('[initTenantStore] Tenant document confirmed missing from server for ' + schoolId);
             _clearWatchdogTimers();
             if (!bypassLoader) self.hideLoader();
@@ -3853,272 +3914,294 @@ window.SchoolApp = {
           return;
         }
 
-        _clearWatchdogTimers();
+        try {
+          if (parsed) {
+            var preservedSchools = (self.store && self.store.schools) ? self.store.schools : [];
+            var preservedStudents = (self._subcollectionEverLoaded && self.store && Array.isArray(self.store.students)) ? self.store.students : null;
+            var preservedFees = (self.store && self.store.fees && self.store.fees.length > 0 && (!parsed.fees || parsed.fees.length === 0)) ? self.store.fees : [];
+            var preservedAttendance = (self.store && self.store.attendance && self.store.attendance.length > 0 && (!parsed.attendance || parsed.attendance.length === 0)) ? self.store.attendance : [];
+            var preservedExamMarks = (self.store && self.store.examMarks && Object.keys(self.store.examMarks).length > 0 && (!parsed.examMarks || Object.keys(parsed.examMarks).length === 0)) ? self.store.examMarks : {};
 
-        if (parsed) {
-          var preservedSchools = (self.store && self.store.schools) ? self.store.schools : [];
-          var preservedStudents = (self._subcollectionEverLoaded && self.store && Array.isArray(self.store.students)) ? self.store.students : null;
-          var preservedFees = (self.store && self.store.fees && self.store.fees.length > 0 && (!parsed.fees || parsed.fees.length === 0)) ? self.store.fees : [];
-          var preservedAttendance = (self.store && self.store.attendance && self.store.attendance.length > 0 && (!parsed.attendance || parsed.attendance.length === 0)) ? self.store.attendance : [];
-          var preservedExamMarks = (self.store && self.store.examMarks && Object.keys(self.store.examMarks).length > 0 && (!parsed.examMarks || Object.keys(parsed.examMarks).length === 0)) ? self.store.examMarks : {};
+            var isV2 = (parsed.settings && parsed.settings.storageVersion >= 2);
+            var preservedPendingSettings = (firstResolveCalled && self._pendingSaveCount > 0 && self.store && self.store.settings)
+              ? JSON.parse(JSON.stringify(self.store.settings))
+              : null;
+            var preservedTeacherAttendance = (isV2 && self.store && Array.isArray(self.store.teacherAttendance) && self.store.teacherAttendance.length > 0) ? self.store.teacherAttendance : null;
+            var preservedNotices = (isV2 && self.store && Array.isArray(self.store.notices) && self.store.notices.length > 0) ? self.store.notices : null;
+            var preservedNotifications = (isV2 && self.store && Array.isArray(self.store.notifications) && self.store.notifications.length > 0) ? self.store.notifications : null;
+            var preservedRequests = (isV2 && self.store && Array.isArray(self.store.attendanceRequests) && self.store.attendanceRequests.length > 0) ? self.store.attendanceRequests : null;
+            var preservedTrash = (isV2 && self.store && Array.isArray(self.store.trash) && self.store.trash.length > 0) ? self.store.trash : null;
 
-          var isV2 = (parsed.settings && parsed.settings.storageVersion >= 2);
-          var preservedPendingSettings = (firstResolveCalled && self._pendingSaveCount > 0 && self.store && self.store.settings)
-            ? JSON.parse(JSON.stringify(self.store.settings))
-            : null;
-          var preservedTeacherAttendance = (isV2 && self.store && Array.isArray(self.store.teacherAttendance) && self.store.teacherAttendance.length > 0) ? self.store.teacherAttendance : null;
-          var preservedNotices = (isV2 && self.store && Array.isArray(self.store.notices) && self.store.notices.length > 0) ? self.store.notices : null;
-          var preservedNotifications = (isV2 && self.store && Array.isArray(self.store.notifications) && self.store.notifications.length > 0) ? self.store.notifications : null;
-          var preservedRequests = (isV2 && self.store && Array.isArray(self.store.attendanceRequests) && self.store.attendanceRequests.length > 0) ? self.store.attendanceRequests : null;
-          var preservedTrash = (isV2 && self.store && Array.isArray(self.store.trash) && self.store.trash.length > 0) ? self.store.trash : null;
-
-          self.store = Object.assign(self.getInitialStore(), parsed, {
-            currentSchoolId: schoolId
-          });
-          if (preservedPendingSettings) {
-            self.store.settings = preservedPendingSettings;
-          }
-          self.store.schools = preservedSchools;
-          if (preservedStudents) self.store.students = preservedStudents;
-          if (preservedFees.length > 0) self.store.fees = preservedFees;
-          if (preservedAttendance.length > 0) self.store.attendance = preservedAttendance;
-          if (Object.keys(preservedExamMarks).length > 0) self.store.examMarks = preservedExamMarks;
-          if (preservedTeacherAttendance) self.store.teacherAttendance = preservedTeacherAttendance;
-          if (preservedNotices) self.store.notices = preservedNotices;
-          if (preservedNotifications) self.store.notifications = preservedNotifications;
-          if (preservedRequests) {
-            self.store.attendanceRequests = preservedRequests;
-            self.store.teacherCorrectionRequests = preservedRequests;
-          }
-          if (preservedTrash) self.store.trash = preservedTrash;
-
-          self.initialServerStudentCount = (parsed.students || []).length;
-          self.initialServerTeacherCount = (parsed.teachers || []).length;
-          self.initialServerExamTermsCount = Object.keys(parsed.examTerms || {}).length;
-          self.liveServerStudentCount = (parsed.students || []).length;
-          self.liveServerTeacherCount = (parsed.teachers || []).length;
-          self.tenantInitialized = true;
-          self._frozenRootStudents = (parsed.students || []).slice();
-          self._serverStudentsBaseline = (parsed.students || []).slice();
-          self._serverTeachersBaseline = (parsed.teachers || []).slice();
-          self._serverTrashBaseline = (parsed.trash || []).slice();
-          self._serverSettingsBaseline = Object.assign({}, parsed.settings || {});
-
-          // P4 (Phase 1b): If credentialsIsolated is true, strip credentials from localStorage cache & in-memory store
-          if (parsed.settings && parsed.settings.credentialsIsolated === true) {
-            delete self.store.settings.adminPassword;
-            if (Array.isArray(self.store.teachers)) {
-              self.store.teachers.forEach(function(t) { if (t) delete t.password; });
+            self.store = Object.assign(self.getInitialStore(), parsed, {
+              currentSchoolId: schoolId
+            });
+            if (preservedPendingSettings) {
+              self.store.settings = preservedPendingSettings;
             }
-            if (Array.isArray(self.store.trash)) {
-              self.store.trash.forEach(function(tr) { if (tr) delete tr.password; });
+            self.store.schools = preservedSchools;
+            if (preservedStudents) self.store.students = preservedStudents;
+            if (preservedFees.length > 0) self.store.fees = preservedFees;
+            if (preservedAttendance.length > 0) self.store.attendance = preservedAttendance;
+            if (Object.keys(preservedExamMarks).length > 0) self.store.examMarks = preservedExamMarks;
+            if (preservedTeacherAttendance) self.store.teacherAttendance = preservedTeacherAttendance;
+            if (preservedNotices) self.store.notices = preservedNotices;
+            if (preservedNotifications) self.store.notifications = preservedNotifications;
+            if (preservedRequests) {
+              self.store.attendanceRequests = preservedRequests;
+              self.store.teacherCorrectionRequests = preservedRequests;
             }
-            try {
-              var cKey = 'cached_tenant_data_' + schoolId;
-              var cachedRaw = localStorage.getItem(cKey);
-              if (cachedRaw) {
-                var cachedObj = JSON.parse(cachedRaw);
-                var cModified = false;
-                if (cachedObj.settings && cachedObj.settings.adminPassword) {
-                  delete cachedObj.settings.adminPassword;
-                  cModified = true;
-                }
-                if (Array.isArray(cachedObj.teachers)) {
-                  cachedObj.teachers.forEach(function(t) {
-                    if (t && t.password) { delete t.password; cModified = true; }
-                  });
-                }
-                if (Array.isArray(cachedObj.trash)) {
-                  cachedObj.trash.forEach(function(tr) {
-                    if (tr && tr.password) { delete tr.password; cModified = true; }
-                  });
-                }
-                if (cModified) {
-                  localStorage.setItem(cKey, JSON.stringify(cachedObj));
-                }
+            if (preservedTrash) self.store.trash = preservedTrash;
+
+            self.initialServerStudentCount = (parsed.students || []).length;
+            self.initialServerTeacherCount = (parsed.teachers || []).length;
+            self.initialServerExamTermsCount = Object.keys(parsed.examTerms || {}).length;
+            self.liveServerStudentCount = (parsed.students || []).length;
+            self.liveServerTeacherCount = (parsed.teachers || []).length;
+            self.tenantInitialized = true;
+            self._frozenRootStudents = (parsed.students || []).slice();
+            self._serverStudentsBaseline = (parsed.students || []).slice();
+            self._serverTeachersBaseline = (parsed.teachers || []).slice();
+            self._serverTrashBaseline = (parsed.trash || []).slice();
+            self._serverSettingsBaseline = Object.assign({}, parsed.settings || {});
+
+            // P4 (Phase 1b): If credentialsIsolated is true, strip credentials from localStorage cache & in-memory store
+            if (parsed.settings && parsed.settings.credentialsIsolated === true) {
+              delete self.store.settings.adminPassword;
+              if (Array.isArray(self.store.teachers)) {
+                self.store.teachers.forEach(function(t) { if (t) delete t.password; });
               }
-            } catch (cErr) {
-              console.warn('Failed to sanitize localStorage cached credentials:', cErr);
+              if (Array.isArray(self.store.trash)) {
+                self.store.trash.forEach(function(tr) { if (tr) delete tr.password; });
+              }
+              try {
+                var cKey = 'cached_tenant_data_' + schoolId;
+                var cachedRaw = localStorage.getItem(cKey);
+                if (cachedRaw) {
+                  var cachedObj = JSON.parse(cachedRaw);
+                  var cModified = false;
+                  if (cachedObj.settings && cachedObj.settings.adminPassword) {
+                    delete cachedObj.settings.adminPassword;
+                    cModified = true;
+                  }
+                  if (Array.isArray(cachedObj.teachers)) {
+                    cachedObj.teachers.forEach(function(t) {
+                      if (t && t.password) { delete t.password; cModified = true; }
+                    });
+                  }
+                  if (Array.isArray(cachedObj.trash)) {
+                    cachedObj.trash.forEach(function(tr) {
+                      if (tr && tr.password) { delete tr.password; cModified = true; }
+                    });
+                  }
+                  if (cModified) {
+                    localStorage.setItem(cKey, JSON.stringify(cachedObj));
+                  }
+                }
+              } catch (cErr) {
+                console.warn('Failed to sanitize localStorage cached credentials:', cErr);
+              }
+            }
+
+            // CHANGE 2: Connect to students subcollection if migrated mode is active (auth-gated)
+            if (parsed.settings && parsed.settings.studentsMigrated === true) {
+              if (self.currentUser && self.isSchoolAccessVerified(schoolId)) {
+                self.initStudentsSubcollectionListener(schoolId);
+              }
+            }
+
+            // SCALED ARCHITECTURE: Connect to v2 subcollections (auth-gated)
+            if (parsed.settings && parsed.settings.storageVersion >= 2) {
+              if (self.currentUser && self.isSchoolAccessVerified(schoolId)) {
+                self.loadV2Subcollections(schoolId);
+              }
             }
           }
 
-          // CHANGE 2: Connect to students subcollection if migrated mode is active (auth-gated)
-          if (parsed.settings && parsed.settings.studentsMigrated === true) {
-            if (self.currentUser && self.isSchoolAccessVerified(schoolId)) {
-              self.initStudentsSubcollectionListener(schoolId);
+          // Populate default arrays/objects if missing
+          if (!self.store.students) self.store.students = [];
+          if (!self.store.teachers) self.store.teachers = [];
+          if (!self.store.attendance) self.store.attendance = [];
+          if (!self.store.trash) self.store.trash = [];
+          if (!self.store.feeHeads) self.store.feeHeads = [];
+          if (!self.store.feeStructures) self.store.feeStructures = {};
+          if (!self.store.fees) self.store.fees = [];
+          if (!self.store.feeActivityLog) self.store.feeActivityLog = [];
+          if (!self.store.exams) self.store.exams = [];
+          if (!self.store.subjectMapping) self.store.subjectMapping = {};
+          if (!self.store.marks) self.store.marks = [];
+          if (!self.store.notices) self.store.notices = [];
+          if (!self.store.timetable) self.store.timetable = {};
+
+          if (!self.store.settings) self.store.settings = {};
+
+          if (!self.store.settings.feeHeads) {
+            if (self.store.feeHeads && self.store.feeHeads.length > 0) {
+              self.store.settings.feeHeads = JSON.parse(JSON.stringify(self.store.feeHeads));
+            } else {
+              self.store.settings.feeHeads = [
+                { id: 'fh_tuition', name: 'Tuition Fee' },
+                { id: 'fh_transport', name: 'Transport Fee' },
+                { id: 'fh_exam', name: 'Examination Fee' },
+                { id: 'fh_fine', name: 'Late Fee / Fine' },
+                { id: 'fh_annual', name: 'Annual Development Fee' }
+              ];
             }
           }
+          self.store.feeHeads = self.store.settings.feeHeads;
 
-          // SCALED ARCHITECTURE: Connect to v2 subcollections (auth-gated)
-          if (parsed.settings && parsed.settings.storageVersion >= 2) {
-            if (self.currentUser && self.isSchoolAccessVerified(schoolId)) {
-              self.loadV2Subcollections(schoolId);
-            }
-          }
-        }
-
-        // Populate default arrays/objects if missing
-        if (!self.store.students) self.store.students = [];
-        if (!self.store.teachers) self.store.teachers = [];
-        if (!self.store.attendance) self.store.attendance = [];
-        if (!self.store.trash) self.store.trash = [];
-        if (!self.store.feeHeads) self.store.feeHeads = [];
-        if (!self.store.feeStructures) self.store.feeStructures = {};
-        if (!self.store.fees) self.store.fees = [];
-        if (!self.store.feeActivityLog) self.store.feeActivityLog = [];
-        if (!self.store.exams) self.store.exams = [];
-        if (!self.store.subjectMapping) self.store.subjectMapping = {};
-        if (!self.store.marks) self.store.marks = [];
-        if (!self.store.notices) self.store.notices = [];
-        if (!self.store.timetable) self.store.timetable = {};
-
-        if (!self.store.settings) self.store.settings = {};
-
-        if (!self.store.settings.feeHeads) {
-          if (self.store.feeHeads && self.store.feeHeads.length > 0) {
-            self.store.settings.feeHeads = JSON.parse(JSON.stringify(self.store.feeHeads));
-          } else {
-            self.store.settings.feeHeads = [
-              { id: 'fh_tuition', name: 'Tuition Fee' },
-              { id: 'fh_transport', name: 'Transport Fee' },
-              { id: 'fh_exam', name: 'Examination Fee' },
-              { id: 'fh_fine', name: 'Late Fee / Fine' },
-              { id: 'fh_annual', name: 'Annual Development Fee' }
-            ];
-          }
-        }
-        self.store.feeHeads = self.store.settings.feeHeads;
-
-        if (!self.store.settings.feeStructure) {
-          if (self.store.feeStructures && Object.keys(self.store.feeStructures).length > 0) {
-            self.store.settings.feeStructure = {};
-            var fs = self.store.feeStructures;
-            Object.keys(fs).forEach(function(cls) {
-              self.store.settings.feeStructure[cls] = {};
-              var clsFees = fs[cls] || {};
-              Object.keys(clsFees).forEach(function(feeId) {
-                var cleanId = feeId;
-                if (feeId === 'fh_tuition') cleanId = 'tuition';
-                else if (feeId === 'fh_transport') cleanId = 'transport';
-                else if (feeId === 'fh_exam') cleanId = 'exam';
-                else if (feeId === 'fh_fine') cleanId = 'fine';
-                else if (feeId === 'fh_annual') cleanId = 'annual';
-                else if (feeId.startsWith('fh_')) cleanId = feeId.substring(3);
-                self.store.settings.feeStructure[cls][cleanId] = clsFees[feeId];
+          if (!self.store.settings.feeStructure) {
+            if (self.store.feeStructures && Object.keys(self.store.feeStructures).length > 0) {
+              self.store.settings.feeStructure = {};
+              var fs = self.store.feeStructures;
+              Object.keys(fs).forEach(function(cls) {
+                self.store.settings.feeStructure[cls] = {};
+                var clsFees = fs[cls] || {};
+                Object.keys(clsFees).forEach(function(feeId) {
+                  var cleanId = feeId;
+                  if (feeId === 'fh_tuition') cleanId = 'tuition';
+                  else if (feeId === 'fh_transport') cleanId = 'transport';
+                  else if (feeId === 'fh_exam') cleanId = 'exam';
+                  else if (feeId === 'fh_fine') cleanId = 'fine';
+                  else if (feeId === 'fh_annual') cleanId = 'annual';
+                  else if (feeId.startsWith('fh_')) cleanId = feeId.substring(3);
+                  self.store.settings.feeStructure[cls][cleanId] = clsFees[feeId];
+                });
               });
-            });
-          }
-        }
-
-        if (!self.store.settings.subjects) {
-          self.store.settings.subjects = ['Hindi', 'English', 'Mathematics', 'Science', 'Social Science', 'Computer Science', 'Sanskrit', 'Art'];
-        }
-        if (!self.store.settings.schoolInfo) {
-          self.store.settings.schoolInfo = {
-            name: self.store.settings.schoolName || '',
-            tagline: '',
-            logoUrl: self.store.settings.logoUrl || '',
-            phone: self.store.settings.phone || '',
-            email: self.store.settings.email || '',
-            address: self.store.settings.address || '',
-            affiliation: '',
-            udiseCode: ''
-          };
-        } else if (self.store.settings.schoolInfo.udiseCode === undefined) {
-          self.store.settings.schoolInfo.udiseCode = '';
-        }
-
-        (function syncFlatSettingsFromSchoolInfo() {
-          var si = self.store.settings.schoolInfo;
-          var s = self.store.settings;
-          var ms = self.matchedSchool || (self.store.schools || []).find(function(sch) { return sch.school_id === schoolId; });
-
-          if (!s.schoolName) {
-            if (si && si.name) s.schoolName = si.name;
-            else if (ms && ms.school_name) s.schoolName = ms.school_name;
-          }
-          if (si) {
-            if (!si.name && s.schoolName) si.name = s.schoolName;
-            else if (!si.name && ms && ms.school_name) si.name = ms.school_name;
-          }
-
-          if (si) {
-            if (!s.tagline && si.tagline) s.tagline = si.tagline;
-            if (!s.phone && si.phone) s.phone = si.phone;
-            if (!s.email && si.email) s.email = si.email;
-            if (!s.address && si.address) s.address = si.address;
-            if (!s.affiliation && si.affiliation) s.affiliation = si.affiliation;
-            if (!s.udiseCode && si.udiseCode) s.udiseCode = si.udiseCode;
-            if (!s.logoUrl && si.logoUrl) s.logoUrl = si.logoUrl;
-          }
-        })();
-
-        self.updateBrandUI();
-
-        if (self.isRestructured(schoolId) && self.currentUser && self.isSchoolAccessVerified(schoolId)) {
-          var currentYM = new Date().toISOString().slice(0, 7);
-          var currentYr = String(new Date().getFullYear());
-          self.loadAttendanceMonth(currentYM).then(function() {
-            self.listenToAttendanceMonth(currentYM);
-          });
-          if (!self.isTeacher()) {
-            self.loadFeesYear(currentYr).then(function() {
-              self.listenToFeesYear(currentYr);
-              if (self.currentPage === 'fees' && window.FeesModule && typeof window.FeesModule.render === 'function') {
-                window.FeesModule.render();
-              }
-            });
-          }
-        }
-        if (self.currentPage && firstResolveCalled) {
-          console.log("Auto-refreshing active page: " + self.currentPage);
-          if (self.currentPage === 'dashboard') {
-            self.renderDashboard();
-          } else if (self.currentPage === 'exams') {
-            if (typeof window.renderMarksTable === 'function') {
-              var _now = Date.now();
-              if (!_examsRenderLock && (_now - _lastExamsRender > EXAMS_RENDER_THROTTLE)) {
-                _examsRenderLock = true;
-                _lastExamsRender = _now;
-                try { window.renderMarksTable(); } finally { _examsRenderLock = false; }
-              }
             }
-          } else if (self.modules[self.currentPage] && self.modules[self.currentPage].render) {
-            self.modules[self.currentPage].render();
           }
-        }
 
-        if (!firstResolveCalled) {
-          firstResolveCalled = true;
-          if (!bypassLoader) self.hideLoader();
-          resolve(true);
-        }
-      }, (error) => {
-        console.error("Firestore tenant onSnapshot error:", error);
-        _clearWatchdogTimers();
-        self.updateConnectionIndicator(true);
+          if (!self.store.settings.subjects) {
+            self.store.settings.subjects = ['Hindi', 'English', 'Mathematics', 'Science', 'Social Science', 'Computer Science', 'Sanskrit', 'Art'];
+          }
+          if (!self.store.settings.schoolInfo) {
+            self.store.settings.schoolInfo = {
+              name: self.store.settings.schoolName || '',
+              tagline: '',
+              logoUrl: self.store.settings.logoUrl || '',
+              phone: self.store.settings.phone || '',
+              email: self.store.settings.email || '',
+              address: self.store.settings.address || '',
+              affiliation: '',
+              udiseCode: ''
+            };
+          } else if (self.store.settings.schoolInfo.udiseCode === undefined) {
+            self.store.settings.schoolInfo.udiseCode = '';
+          }
 
-        // Security / session expired error handling
-        var errCode = error && error.code ? error.code : '';
-        var now = Date.now();
-        var isRecentAuth = (self._lastAuthSuccessTimestamp && (now - self._lastAuthSuccessTimestamp < 20000));
+          (function syncFlatSettingsFromSchoolInfo() {
+            var si = self.store.settings.schoolInfo;
+            var s = self.store.settings;
+            var ms = self.matchedSchool || (self.store.schools || []).find(function(sch) { return sch.school_id === schoolId; });
 
-        if (errCode === 'permission-denied') {
-          if (isRecentAuth && (self._tenantRetryCount || 0) < 3) {
-            _scheduleTenantRetry();
-            return;
+            if (!s.schoolName) {
+              if (si && si.name) s.schoolName = si.name;
+              else if (ms && ms.school_name) s.schoolName = ms.school_name;
+            }
+            if (si) {
+              if (!si.name && s.schoolName) si.name = s.schoolName;
+              else if (!si.name && ms && ms.school_name) si.name = ms.school_name;
+            }
+
+            if (si) {
+              if (!s.tagline && si.tagline) s.tagline = si.tagline;
+              if (!s.phone && si.phone) s.phone = si.phone;
+              if (!s.email && si.email) s.email = si.email;
+              if (!s.address && si.address) s.address = si.address;
+              if (!s.affiliation && si.affiliation) s.affiliation = si.affiliation;
+              if (!s.udiseCode && si.udiseCode) s.udiseCode = si.udiseCode;
+              if (!s.logoUrl && si.logoUrl) s.logoUrl = si.logoUrl;
+            }
+          })();
+
+          self.updateBrandUI();
+
+          if (self.isRestructured(schoolId) && self.currentUser && self.isSchoolAccessVerified(schoolId)) {
+            var currentYM = new Date().toISOString().slice(0, 7);
+            var currentYr = String(new Date().getFullYear());
+            self.loadAttendanceMonth(currentYM).then(function() {
+              self.listenToAttendanceMonth(currentYM);
+            });
+            if (!self.isTeacher()) {
+              self.loadFeesYear(currentYr).then(function() {
+                self.listenToFeesYear(currentYr);
+                if (self.currentPage === 'fees' && window.FeesModule && typeof window.FeesModule.render === 'function') {
+                  window.FeesModule.render();
+                }
+              });
+            }
+          }
+          if (self.currentPage && firstResolveCalled) {
+            console.log("Auto-refreshing active page: " + self.currentPage);
+            if (self.currentPage === 'dashboard') {
+              self.renderDashboard();
+            } else if (self.currentPage === 'exams') {
+              if (typeof window.renderMarksTable === 'function') {
+                var _now = Date.now();
+                if (!_examsRenderLock && (_now - _lastExamsRender > EXAMS_RENDER_THROTTLE)) {
+                  _examsRenderLock = true;
+                  _lastExamsRender = _now;
+                  try { window.renderMarksTable(); } finally { _examsRenderLock = false; }
+                }
+              }
+            } else if (self.modules[self.currentPage] && self.modules[self.currentPage].render) {
+              self.modules[self.currentPage].render();
+            }
+          }
+
+          if (!firstResolveCalled) {
+            firstResolveCalled = true;
+            _clearWatchdogTimers();
+            if (!bypassLoader) self.hideLoader();
+            resolve(true);
           } else {
-            _failTenantSession('Permission denied for ' + schoolId + ' (retries exhausted or outside auth window).');
-            return;
+            _clearWatchdogTimers();
+          }
+        } catch (hydrationErr) {
+          console.error('[initTenantStore] Failed hydrating tenant snapshot for ' + schoolId + ':', hydrationErr);
+          _clearWatchdogTimers();
+          self.logClientError('tenant_hydration', (hydrationErr && (hydrationErr.code || hydrationErr.name)) || 'hydration_error', { schoolId: schoolId });
+          if (!bypassLoader) self.hideLoader();
+          var errElHyd = document.getElementById('login-error-msg');
+          if (errElHyd) {
+            errElHyd.textContent = 'Could not load school data. Please sign in again.';
+            errElHyd.style.display = 'block';
+          }
+          if (!firstResolveCalled) {
+            firstResolveCalled = true;
+            resolve(false);
           }
         }
+      }
 
-        if (!firstResolveCalled) {
-          firstResolveCalled = true;
-          if (!bypassLoader) self.hideLoader();
-          resolve(false);
+      function _attachTenantListener() {
+        if (self.tenantListenerUnsubscribe) {
+          try { self.tenantListenerUnsubscribe(); } catch (_) {}
+          self.tenantListenerUnsubscribe = null;
         }
-      });
+
+        _startWatchdogTimers();
+
+        self.tenantListenerUnsubscribe = window.firestore.onSnapshot(docRef, { includeMetadataChanges: true }, async (docSnap) => {
+          await _hydrateTenantDoc(docSnap, false);
+        }, (error) => {
+          console.error("Firestore tenant onSnapshot error:", error);
+          _clearWatchdogTimers();
+          self.updateConnectionIndicator(true);
+
+          // Security / session expired error handling: stop retrying immediately
+          var errCode = error && error.code ? error.code : '';
+          if (errCode === 'permission-denied' || errCode === 'unauthenticated') {
+            _handleUnauthorizedSession(errCode);
+            return;
+          }
+
+          self.logClientError('tenant_listener', errCode || 'snapshot_error', { schoolId: schoolId });
+          if (!firstResolveCalled) {
+            firstResolveCalled = true;
+            if (!bypassLoader) self.hideLoader();
+            resolve(false);
+          }
+        });
       }
 
       _attachTenantListener();
@@ -5178,10 +5261,16 @@ window.SchoolApp = {
     const idToken = await fbUser.getIdToken(true);
 
     let apiResult = null;
+    const verifyCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const verifyTimeoutMs = (typeof window !== 'undefined' && typeof window.__VERIFY_TIMEOUT_MS__ === 'number')
+      ? window.__VERIFY_TIMEOUT_MS__
+      : 15000;
+    const verifyTimer = verifyCtrl ? setTimeout(() => verifyCtrl.abort(), verifyTimeoutMs) : null;
     try {
       const resp = await fetch('/api/verify-school-access', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: verifyCtrl ? verifyCtrl.signal : undefined,
         body: JSON.stringify({
           idToken: idToken,
           schoolId: targetSchoolId,
@@ -5197,15 +5286,31 @@ window.SchoolApp = {
         this.hideLoader();
         this.enableLoginButton();
         var errMsg = apiResult && apiResult.error ? apiResult.error : 'Login verification failed.';
+        this.logClientError('login_verify', 'http_' + resp.status, { schoolId: targetSchoolId, role: role });
         var loginErr = new Error(errMsg);
         loginErr.status = resp.status;
         loginErr.rawError = errMsg;
+        loginErr._beaconLogged = true;
         throw loginErr;
       }
     } catch (fetchErr) {
       this.hideLoader();
       this.enableLoginButton();
+      if (fetchErr && fetchErr.name === 'AbortError') {
+        this.logClientError('verify_timeout', 'abort_15s', { schoolId: targetSchoolId, role: role });
+        var timeoutErr = new Error('Verification timed out on a slow connection. Please retry Sign In.');
+        timeoutErr.isTimeout = true;
+        timeoutErr.rawError = timeoutErr.message;
+        timeoutErr._beaconLogged = true;
+        throw timeoutErr;
+      }
+      if (!fetchErr || !fetchErr._beaconLogged) {
+        this.logClientError('login_verify', (fetchErr && (fetchErr.code || fetchErr.name)) || 'fetch_error', { schoolId: targetSchoolId, role: role });
+        if (fetchErr && typeof fetchErr === 'object') fetchErr._beaconLogged = true;
+      }
       throw fetchErr;
+    } finally {
+      if (verifyTimer) clearTimeout(verifyTimer);
     }
 
     if (apiResult && apiResult.success) {
@@ -5223,6 +5328,12 @@ window.SchoolApp = {
       if (!initOk) {
         this.hideLoader();
         this.enableLoginButton();
+        if (this._lastTenantAuthDenied) {
+          var authErr = new Error('Session not authorised. Please sign in again.');
+          authErr.isAuthDenied = true;
+          authErr.rawError = authErr.message;
+          throw authErr;
+        }
         throw new Error('Could not initialize school data after login. Please retry.');
       }
       this.hideLoader();
@@ -8102,8 +8213,10 @@ window.SchoolApp = {
         const errCode = (error && error.code) ? error.code.toLowerCase() : '';
         const errStatus = error && error.status;
 
-        // Check 429 / Lockout first: preserve server's exact lockout message & remaining minutes
-        if (errStatus === 429 || errMsg.includes('account locked') || errMsg.includes('too many failed attempts') || errMsg.includes('try again in')) {
+        // Check 429 / Lockout / Timeout / AuthDenied first: preserve exact message & retry prompt
+        if (error && (error.isTimeout || error.isAuthDenied)) {
+          friendlyMsg = rawMsg;
+        } else if (errStatus === 429 || errMsg.includes('account locked') || errMsg.includes('too many failed attempts') || errMsg.includes('try again in')) {
           friendlyMsg = rawMsg;
         } else if (
           !navigator.onLine ||
@@ -8563,6 +8676,16 @@ window.getSchoolSignatureUrl = function(s) { return window.SchoolApp ? window.Sc
 
 // ---------- Initialization ----------
 document.addEventListener('DOMContentLoaded', async function() {
+  // Stale-client guard on boot before showing login
+  if (typeof window.runStaleClientGuard === 'function') {
+    try {
+      var isUpdating = await window.runStaleClientGuard();
+      if (isUpdating) return;
+    } catch (guardErr) {
+      console.warn('[PWA] Stale client boot guard skipped:', guardErr && guardErr.message);
+    }
+  }
+
   // SEC-16: Negotiate session persistence (tab-scoped)
   try {
     if (window.auth && typeof setPersistence === 'function' && browserSessionPersistence) {

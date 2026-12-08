@@ -874,5 +874,11 @@ service cloud.firestore {
       allow read, write: if isSuperAdmin();
     }
 
+    // ── Client Error Telemetry Beacon — Super Admin Read, Admin SDK Create Only ─
+    match /client_errors/{docId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
   }
 }

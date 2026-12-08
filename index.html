@@ -72,7 +72,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/images/favicon/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="/images/favicon/favicon-16.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/images/favicon/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/styles.css?v=v97">
+  <link rel="stylesheet" href="css/styles.css?v=v97.2">
   <script>
     (function() {
       var savedTheme = localStorage.getItem('erp_theme_preference') || 'dark';
@@ -471,47 +471,84 @@
 
   <!-- ==================== SCRIPTS ==================== -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/bcryptjs/2.4.3/bcrypt.min.js"></script>
-  <script src="js/ref-capture.js?v=v97"></script>
-  <script src="js/auth-utils.js?v=v97"></script>
-  <script src="js/storage-utils.js?v=v97"></script>
-  <script type="module" src="js/app.js?v=v97"></script>
-  <script type="module" src="js/utils.js?v=v97"></script>
-  <script type="module" src="js/students.js?v=v97"></script>
-  <script type="module" src="js/teachers.js?v=v97"></script>
-  <script type="module" src="js/attendance.js?v=v97"></script>
-  <script type="module" src="js/teacher-attendance.js?v=v97"></script>
-  <script type="module" src="js/fees.js?v=v97"></script>
-  <script type="module" src="js/accounts.js?v=v97"></script>
-  <script type="module" src="js/exams.js?v=v97"></script>
-  <script type="module" src="js/documents.js?v=v97"></script>
-  <script type="module" src="js/admin.js?v=v97"></script>
-  <script type="module" src="js/timetable.js?v=v97"></script>
-  <script type="module" src="js/help.js?v=v97"></script>
-  <script type="module" src="js/chatbot.js?v=v97"></script>
+  <script src="js/ref-capture.js?v=v97.2"></script>
+  <script src="js/auth-utils.js?v=v97.2"></script>
+  <script src="js/storage-utils.js?v=v97.2"></script>
+  <script type="module" src="js/app.js?v=v97.2"></script>
+  <script type="module" src="js/utils.js?v=v97.2"></script>
+  <script type="module" src="js/students.js?v=v97.2"></script>
+  <script type="module" src="js/teachers.js?v=v97.2"></script>
+  <script type="module" src="js/attendance.js?v=v97.2"></script>
+  <script type="module" src="js/teacher-attendance.js?v=v97.2"></script>
+  <script type="module" src="js/fees.js?v=v97.2"></script>
+  <script type="module" src="js/accounts.js?v=v97.2"></script>
+  <script type="module" src="js/exams.js?v=v97.2"></script>
+  <script type="module" src="js/documents.js?v=v97.2"></script>
+  <script type="module" src="js/admin.js?v=v97.2"></script>
+  <script type="module" src="js/timetable.js?v=v97.2"></script>
+  <script type="module" src="js/help.js?v=v97.2"></script>
+  <script type="module" src="js/chatbot.js?v=v97.2"></script>
   <!-- Service Worker Registration + Auto-Update Engine -->
   <script>
-    // Single-source APP_VERSION initialization (from version.json / js/app.js)
-    window.APP_VERSION = window.APP_VERSION || null;
+    // Single-source APP_VERSION initialization (must preserve client bundle version for stale detection)
+    window.APP_VERSION = window.APP_VERSION || 'v97.2';
 
     function updateVersionUI(ver, buildTime) {
       if (!ver) return;
-      window.APP_VERSION = ver;
+      window.SERVER_APP_VERSION = ver;
       if (buildTime) window.BUILD_TIME = buildTime;
+      var displayVer = window.APP_VERSION || ver;
       var badges = document.querySelectorAll('.app-version-badge');
-      badges.forEach(function(b) { b.textContent = ver; });
+      badges.forEach(function(b) { b.textContent = displayVer; });
       var tag = document.getElementById('sidebar-version-tag');
-      if (tag) tag.textContent = 'Pitthu ' + ver;
+      if (tag) tag.textContent = 'Pitthu ' + displayVer;
     }
     window.updateVersionUI = updateVersionUI;
+    updateVersionUI(window.APP_VERSION);
 
-    // Fetch version.json eagerly to initialize APP_VERSION and BUILD_TIME
-    fetch('/version.json?t=' + Date.now(), { cache: 'no-store' })
-      .then(function(res) { return res.ok ? res.json() : null; })
-      .then(function(data) {
-        if (data && data.version) {
-          updateVersionUI(data.version, data.buildTime);
+    function showUpdatingMessage(msg) {
+      var text = msg || 'Updating app…';
+      var loader = document.getElementById('app-loading-overlay');
+      if (!loader) {
+        loader = document.createElement('div');
+        loader.id = 'app-loading-overlay';
+        loader.innerHTML = '<div class="app-loader-content"><div class="app-loader-spinner"></div><div class="app-loader-text"></div></div>';
+        document.body.appendChild(loader);
+      }
+      var textEl = loader.querySelector('.app-loader-text');
+      if (textEl) textEl.textContent = text;
+      loader.classList.add('active');
+    }
+    window.showUpdatingMessage = showUpdatingMessage;
+
+    function isPitthuCacheKey(key) {
+      var k = String(key || '').toLowerCase();
+      return k.indexOf('erp-cache-') === 0 || k.indexOf('pitthu') !== -1 || k.indexOf('ctrl-shift') !== -1;
+    }
+
+    async function clearStaleSwAndCaches() {
+      try {
+        if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
+          var regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map(function(reg) {
+            return reg.unregister().catch(function() {});
+          }));
         }
-      }).catch(function() {});
+      } catch (swErr) {
+        console.warn('[PWA] Service worker unregister warning:', swErr && swErr.message);
+      }
+      try {
+        if (typeof caches !== 'undefined' && caches && typeof caches.keys === 'function') {
+          var keys = await caches.keys();
+          await Promise.all(keys.filter(isPitthuCacheKey).map(function(k) {
+            return caches.delete(k).catch(function() {});
+          }));
+        }
+      } catch (cacheErr) {
+        console.warn('[PWA] Cache cleanup warning:', cacheErr && cacheErr.message);
+      }
+    }
+    window.clearStaleSwAndCaches = clearStaleSwAndCaches;
 
     function hasUserStartedTypingOnLogin() {
       var loginPage = document.getElementById('login-page');
@@ -566,7 +603,9 @@
         '<button id="sw-refresh-dismiss-btn" style="background:transparent;border:none;color:#aaa;cursor:pointer;font-size:16px;padding:0 4px;">&times;</button>';
       document.body.appendChild(banner);
       document.getElementById('sw-refresh-now-btn').addEventListener('click', function() {
-        window.location.reload();
+        clearStaleSwAndCaches().finally(function() {
+          window.location.reload();
+        });
       });
       document.getElementById('sw-refresh-dismiss-btn').addEventListener('click', function() {
         banner.remove();
@@ -574,52 +613,111 @@
     }
     window.showRefreshBanner = showRefreshBanner;
 
-    if ('serviceWorker' in navigator) {
-      function checkServerVersion() {
-        fetch('/version.json?t=' + Date.now(), { cache: 'no-store' })
-          .then(function(res) { return res.ok ? res.json() : null; })
-          .then(function(data) {
-            if (!data || !data.version) return;
-            if (data.buildTime) window.BUILD_TIME = data.buildTime;
-            if (!window.APP_VERSION) {
-              updateVersionUI(data.version, data.buildTime);
-              return;
-            }
-            if (data.version !== window.APP_VERSION) {
-              console.log('[PWA] Newer server version detected:', data.version, 'current:', window.APP_VERSION);
-              if (navigator.serviceWorker.controller) {
-                navigator.serviceWorker.ready.then(function(reg) { reg.update(); });
-              }
-              if (isFormDirty()) {
-                showRefreshBanner('Update ' + data.version + ' ready — tap to refresh after saving');
-              } else {
-                var loopKey = 'sw_reloaded_' + data.version;
-                if (!sessionStorage.getItem(loopKey)) {
-                  sessionStorage.setItem(loopKey, 'true');
-                  console.log('[PWA] Clean state detected. Auto-reloading for version ' + data.version);
-                  window.location.reload();
-                }
-              }
-            }
-          })
-          .catch(function(err) {
-            console.warn('[PWA] Version check bypassed:', err.message);
+    function isUserLoggedIn() {
+      if (window.SchoolApp && window.SchoolApp.currentUser) return true;
+      if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('erp_active_session_uid')) return true;
+      var appLayout = document.getElementById('app-layout');
+      if (appLayout && !appLayout.classList.contains('hidden')) return true;
+      var loginPage = document.getElementById('login-page');
+      if (loginPage && loginPage.style.display === 'none') return true;
+      return false;
+    }
+    window.isUserLoggedIn = isUserLoggedIn;
+
+    async function checkServerVersion(opts) {
+      var isBoot = !!(opts && opts.isBoot);
+      try {
+        var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        var t = ctrl ? setTimeout(function() { ctrl.abort(); }, 6000) : null;
+        var res;
+        try {
+          res = await fetch('/version.json?t=' + Date.now(), {
+            cache: 'no-store',
+            signal: ctrl ? ctrl.signal : undefined
           });
+        } finally {
+          if (t) clearTimeout(t);
+        }
+        if (!res || !res.ok) return false;
+        var data = await res.json();
+        if (!data || !data.version) return false;
+        window.SERVER_APP_VERSION = data.version;
+        if (data.buildTime) window.BUILD_TIME = data.buildTime;
+
+        if (!window.APP_VERSION) {
+          updateVersionUI(data.version, data.buildTime);
+          return false;
+        }
+        if (data.version !== window.APP_VERSION) {
+          console.log('[PWA] Newer server version detected:', data.version, 'current:', window.APP_VERSION);
+          if (!isBoot && (isFormDirty() || isUserLoggedIn())) {
+            if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+              navigator.serviceWorker.ready.then(function(reg) { reg.update(); }).catch(function() {});
+            }
+            showRefreshBanner('Update ' + data.version + ' ready — tap to refresh after saving');
+            return false;
+          }
+
+          var loopKey = 'sw_reloaded_' + data.version;
+          if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(loopKey)) {
+            console.warn('[PWA] Reload already attempted once for ' + data.version + '; skipping to avoid loop.');
+            return false;
+          }
+
+          if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.setItem(loopKey, 'true');
+          }
+          showUpdatingMessage('Updating app…');
+          if (window.SchoolApp && typeof window.SchoolApp.logClientError === 'function') {
+            window.SchoolApp.logClientError('stale_client', 'version_mismatch_' + window.APP_VERSION + '_to_' + data.version);
+          } else {
+            try {
+              fetch('/api/client-log', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  schoolId: 'unknown',
+                  role: 'unknown',
+                  appVersion: window.APP_VERSION || 'unknown',
+                  stage: 'stale_client',
+                  errorCode: 'version_mismatch_' + window.APP_VERSION + '_to_' + data.version
+                }),
+                keepalive: true
+              }).catch(function() {});
+            } catch (_) {}
+          }
+          await clearStaleSwAndCaches();
+          window.location.reload();
+          return true;
+        }
+      } catch (err) {
+        console.warn('[PWA] Version check bypassed:', err && err.message);
       }
-      window.checkServerVersion = checkServerVersion;
+      return false;
+    }
+    window.checkServerVersion = checkServerVersion;
 
-      // 1. Check version immediately
-      checkServerVersion();
+    function runStaleClientGuard() {
+      if (!window.__staleClientGuardPromise) {
+        window.__staleClientGuardPromise = checkServerVersion({ isBoot: true });
+      }
+      return window.__staleClientGuardPromise;
+    }
+    window.runStaleClientGuard = runStaleClientGuard;
 
-      // 2. Check version when app is brought to foreground (visibilitychange)
+    // Eager boot check before showing login screen
+    runStaleClientGuard();
+
+    if ('serviceWorker' in navigator) {
+      // Check version when app is brought to foreground (visibilitychange)
       document.addEventListener('visibilitychange', function() {
         if (document.visibilityState === 'visible') {
-          checkServerVersion();
+          checkServerVersion({ isBoot: false });
         }
       });
 
-      // 3. Periodic check every 15 minutes
-      setInterval(checkServerVersion, 15 * 60 * 1000);
+      // Periodic check every 15 minutes
+      setInterval(function() { checkServerVersion({ isBoot: false }); }, 15 * 60 * 1000);
 
       const registerSW = () => {
         navigator.serviceWorker.register('/sw.js')
@@ -635,33 +733,23 @@
         window.addEventListener('load', registerSW);
       }
 
-        function isUserLoggedIn() {
-          if (window.SchoolApp && window.SchoolApp.currentUser) return true;
-          if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('erp_active_session_uid')) return true;
-          var appLayout = document.getElementById('app-layout');
-          if (appLayout && !appLayout.classList.contains('hidden')) return true;
-          var loginPage = document.getElementById('login-page');
-          if (loginPage && loginPage.style.display === 'none') return true;
-          return false;
+      // Once the new worker takes control, reload only on login screen
+      var reloadingAfterUpdate = false;
+      navigator.serviceWorker.addEventListener('controllerchange', function() {
+        if (reloadingAfterUpdate) return;
+        var reloadToken = 'sw_controllerchange_' + (window.APP_VERSION || 'current');
+        if (sessionStorage.getItem(reloadToken) || sessionStorage.getItem('sw_reloaded_' + (window.APP_VERSION || ''))) return;
+
+        if (isUserLoggedIn() || isFormDirty()) {
+          console.log('[Service Worker] User is logged in or form is dirty. Showing non-blocking banner.');
+          showRefreshBanner('Update ready — tap to refresh');
+        } else {
+          console.log('[Service Worker] Login screen detected. Auto-reloading once for new bundle.');
+          reloadingAfterUpdate = true;
+          sessionStorage.setItem(reloadToken, 'true');
+          window.location.reload();
         }
-
-        // Once the new worker takes control, reload only on login screen
-        var reloadingAfterUpdate = false;
-        navigator.serviceWorker.addEventListener('controllerchange', function() {
-          if (reloadingAfterUpdate) return;
-          var reloadToken = 'sw_controllerchange_' + (window.APP_VERSION || 'current');
-          if (sessionStorage.getItem(reloadToken)) return;
-
-          if (isUserLoggedIn() || isFormDirty()) {
-            console.log('[Service Worker] User is logged in or form is dirty. Showing non-blocking banner.');
-            showRefreshBanner('Update ready — tap to refresh');
-          } else {
-            console.log('[Service Worker] Login screen detected. Auto-reloading once for new bundle.');
-            reloadingAfterUpdate = true;
-            sessionStorage.setItem(reloadToken, 'true');
-            window.location.reload();
-          }
-        });
+      });
     }
   </script>
 </body>
