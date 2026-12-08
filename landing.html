@@ -223,15 +223,6 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap">
 
-<!-- Google Analytics -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=G-E76LHV2WTZ"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-  gtag('config', 'G-E76LHV2WTZ');
-</script>
-
 <style>
 /* Pitthu landing — single light look, built on the Ctrl Shift monogram's blues.
    Display + body: Plus Jakarta Sans. Data + labels: JetBrains Mono. */
@@ -864,7 +855,7 @@ body.menu-open{overflow:hidden}
     <div class="nav-r">
       <span class="tel"><svg class="ico"><use href="#i-phone"/></svg>+91 91555 15505</span>
       <a class="btn btn-s nav-reg-btn" href="register.html" style="font-weight:700;"><span class="nav-reg-full">Register School</span><span class="nav-reg-short">Register</span></a>
-      <a class="btn btn-p nav-demo-btn" href="#demo">Book Free Demo</a>
+      <a class="btn btn-p nav-demo-btn" href="#demo" data-track-cta="Book demo">Book Free Demo</a>
       <button class="nav-toggle" id="navToggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobileMenu">
         <span></span><span></span><span></span>
       </button>
@@ -901,8 +892,8 @@ body.menu-open{overflow:hidden}
     <h1><span class="w" style="--i:0">Your</span> <span class="w" style="--i:1">whole</span> <span class="w" style="--i:2">school,</span><br><span class="w und" style="--i:4"><span class="grad">on your phone.</span><svg viewBox="0 0 400 20" preserveAspectRatio="none" aria-hidden="true"><path d="M4 13C70 3 150 2 220 8s130 6 176-2"/></svg></span></h1>
     <p class="sub">Manage fees, attendance, report cards and notices in one single dashboard. <b>Running a school just got easier.</b> Save up to 2 hours every day with automatic parent updates on WhatsApp.</p>
     <div class="cta">
-      <a class="btn btn-p btn-lg" href="register.html">Register Your School <svg class="ico go"><use href="#i-go"/></svg></a>
-      <a class="btn btn-s btn-lg" href="#demo">Book Free Demo</a>
+      <a class="btn btn-p btn-lg" href="register.html" data-track-cta="Register school">Register Your School <svg class="ico go"><use href="#i-go"/></svg></a>
+      <a class="btn btn-s btn-lg" href="#demo" data-track-cta="Book demo">Book Free Demo</a>
     </div>
     <div class="trust">
       <span><svg class="ico"><use href="#i-check"/></svg>30-Day Free Trial</span>
@@ -1230,7 +1221,7 @@ body.menu-open{overflow:hidden}
       </article>
     </div>
     <div class="svc-cta rv">
-      <a class="btn btn-p btn-lg" href="services.html">Explore services <svg class="ico go"><use href="#i-go"/></svg></a>
+      <a class="btn btn-p btn-lg" href="services.html" data-track-cta="Explore services">Explore services <svg class="ico go"><use href="#i-go"/></svg></a>
     </div>
   </div>
 </section>
@@ -1251,6 +1242,7 @@ body.menu-open{overflow:hidden}
         <li><a href="services.html">Services</a></li>
         <li><a href="privacy.html">Privacy</a></li>
         <li><a href="terms.html">Terms</a></li>
+        <li><button type="button" data-cookie-settings style="background:none;border:0;padding:0;font:inherit;color:var(--ink2);text-decoration:underline;cursor:pointer;">Cookie settings</button></li>
         <li><a href="register.html" style="color:var(--blue);font-weight:700;">Register School</a></li>
       </ul>
     </div>
@@ -1267,20 +1259,40 @@ body.menu-open{overflow:hidden}
   <a class="btn btn-s" href="#demo">Demo</a>
 </div>
 
-<!-- Firebase SDKs for Lead Capture -->
-<script src="https://www.gstatic.com/firebasejs/10.8.1/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore-compat.js"></script>
+<!-- Firebase SDKs for Lead Capture (lazy-loaded on form interaction to keep mobile LCP/TBT fast) -->
 <script>
-  const firebaseConfig = {
-    apiKey: "AIzaSyAPKi-0EjMjsA9q60rwEHeI2T9HTWPGklo",
-    authDomain: "ctrl-shift-solutions.firebaseapp.com",
-    projectId: "ctrl-shift-solutions",
-    storageBucket: "ctrl-shift-solutions.firebasestorage.app",
-    messagingSenderId: "958349968165",
-    appId: "1:958349968165:web:e11daa979fcff8f6f0d0cc"
-  };
-  firebase.initializeApp(firebaseConfig);
-  const db = firebase.firestore();
+  let _dbPromise = null;
+  function loadScriptOnce(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src; s.async = true;
+      s.onload = resolve; s.onerror = reject;
+      document.head.appendChild(s);
+    });
+  }
+  function getDb() {
+    if (_dbPromise) return _dbPromise;
+    _dbPromise = (async () => {
+      await loadScriptOnce('https://www.gstatic.com/firebasejs/10.8.1/firebase-app-compat.js');
+      await loadScriptOnce('https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore-compat.js');
+      if (!firebase.apps.length) {
+        firebase.initializeApp({
+          apiKey: "AIzaSyAPKi-0EjMjsA9q60rwEHeI2T9HTWPGklo",
+          authDomain: "ctrl-shift-solutions.firebaseapp.com",
+          projectId: "ctrl-shift-solutions",
+          storageBucket: "ctrl-shift-solutions.firebasestorage.app",
+          messagingSenderId: "958349968165",
+          appId: "1:958349968165:web:e11daa979fcff8f6f0d0cc"
+        });
+      }
+      const db = firebase.firestore();
+      if ((location.hostname === '127.0.0.1' || location.hostname === 'localhost') && /[?&]emu=1\b/.test(location.search)) {
+        try { db.useEmulator('127.0.0.1', 8085); } catch (_) {}
+      }
+      return db;
+    })();
+    return _dbPromise;
+  }
 </script>
 
 <script>
@@ -1463,6 +1475,8 @@ body.menu-open{overflow:hidden}
     /* demo form — wired to Firestore demo_requests & Telegram alert */
   const leadForm = $('#form');
   if (leadForm) {
+    leadForm.addEventListener('focusin', () => { try { getDb().catch(() => {}); } catch (_) {} }, { once: true });
+    leadForm.addEventListener('pointerdown', () => { try { getDb().catch(() => {}); } catch (_) {} }, { once: true });
     leadForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const f = e.target;
@@ -1501,25 +1515,26 @@ body.menu-open{overflow:hidden}
       }
 
       const storedRefCode = (typeof window.getStoredReferralCode === 'function') ? window.getStoredReferralCode() : '';
-      const leadData = {
-        schoolName,
-        ownerName,
-        phone: cleanPhone,
-        studentCount,
-        city: 'Not specified',
-        board: 'Not specified',
-        currentMethod: 'Not specified',
-        bestTimeToCall: 'Not specified',
-        message: 'Submitted from landing page',
-        status: 'new',
-        source: storedRefCode ? 'partner' : 'landing_page_v2',
-        ref_code: storedRefCode || null,
-        ref_verified: false,
-        submittedAt: firebase.firestore.FieldValue.serverTimestamp(),
-        createdAt: new Date().toISOString()
-      };
 
       try {
+        const db = await getDb();
+        const leadData = {
+          schoolName,
+          ownerName,
+          phone: cleanPhone,
+          studentCount,
+          city: 'Not specified',
+          board: 'Not specified',
+          currentMethod: 'Not specified',
+          bestTimeToCall: 'Not specified',
+          message: 'Submitted from landing page',
+          status: 'new',
+          source: storedRefCode ? 'partner' : 'landing_page_v2',
+          ref_code: storedRefCode || null,
+          ref_verified: false,
+          submittedAt: firebase.firestore.FieldValue.serverTimestamp(),
+          createdAt: new Date().toISOString()
+        };
         const docRef = await db.collection('demo_requests').add(leadData);
         console.log('Lead submitted successfully! Doc ID:', docRef.id);
 
@@ -1545,6 +1560,11 @@ body.menu-open{overflow:hidden}
         }
 
         fnote.innerHTML = '<div class="fnote" style="background:var(--green-l);color:#065F46;border:1px solid #A7F3D0;">✅ Request received! We will reach out within 2 hours at <b>+91 ' + cleanPhone + '</b>.</div>';
+        try {
+          if (window.PitthuTracking) {
+            window.PitthuTracking.trackEvent('demo_form_submit', { source_page: 'landing', has_ref: !!storedRefCode });
+          }
+        } catch (_) {}
         f.reset();
       } catch (err) {
         console.error('Firestore upload error:', err);
@@ -1663,6 +1683,7 @@ body.menu-open{overflow:hidden}
 })();
 
 </script>
-<script src="js/ref-capture.js?v=v98.1"></script>
+<script src="js/ref-capture.js?v=v99"></script>
+<script src="js/marketing-tracking.js?v=v99" defer></script>
 </body>
 </html>

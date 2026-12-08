@@ -86,15 +86,6 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap">
 
-<!-- Google Analytics -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=G-E76LHV2WTZ"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-  gtag('config', 'G-E76LHV2WTZ');
-</script>
-
 <style>
 :root{
   --bg:#FFFFFF;--soft:#F4F7FD;--ink:#0A1638;--ink2:#33415F;--muted:#64708B;--line:#E3E9F5;
@@ -311,7 +302,7 @@ body.menu-open{overflow:hidden}
     <div class="nav-r">
       <a class="tel" href="tel:+919155515505"><svg class="ico"><use href="#i-phone"/></svg>+91 91555 15505</a>
       <a class="btn btn-s" href="register.html">Register School</a>
-      <a class="btn btn-p nav-quote-btn" href="#quote-form">Get a quote</a>
+      <a class="btn btn-p nav-quote-btn" href="#quote-form" data-track-cta="Get a quote">Get a quote</a>
       <button class="nav-toggle" id="navToggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobileMenu">
         <span></span><span></span><span></span>
       </button>
@@ -345,7 +336,7 @@ body.menu-open{overflow:hidden}
     <h1>Software, websites and apps — <span class="grad">built for you.</span></h1>
     <p class="sub">From the team behind <strong>Pitthu School ERP</strong>. We design and engineer reliable websites, internal tools, and custom applications for schools and growing businesses.</p>
     <div class="cta">
-      <a class="btn btn-p btn-lg" href="#quote-form">Get a quote <svg class="ico go"><use href="#i-go"/></svg></a>
+      <a class="btn btn-p btn-lg" href="#quote-form" data-track-cta="Get a quote">Get a quote <svg class="ico go"><use href="#i-go"/></svg></a>
       <a class="btn btn-s btn-lg" href="#portfolio">See live work</a>
     </div>
     <p class="subnote">Looking for ready-made school software? <a href="/" style="color:var(--blue-d);text-decoration:underline;font-weight:700;">Explore Pitthu School ERP →</a></p>
@@ -604,6 +595,7 @@ body.menu-open{overflow:hidden}
         <li><a href="case-study.html">Case Study</a></li>
         <li><a href="privacy.html">Privacy</a></li>
         <li><a href="terms.html">Terms</a></li>
+        <li><button type="button" data-cookie-settings style="background:none;border:0;padding:0;font:inherit;color:var(--ink2);text-decoration:underline;cursor:pointer;">Cookie settings</button></li>
         <li><a href="register.html" style="color:var(--blue);font-weight:700;">Register School</a></li>
       </ul>
     </div>
@@ -613,22 +605,39 @@ body.menu-open{overflow:hidden}
 
 <a class="fab" href="https://wa.me/919155515505?text=Namaste!%20Services%20ke%20baare%20mein%20jaanna%20hai." target="_blank" rel="noopener noreferrer" aria-label="Chat on WhatsApp"><svg class="ico"><use href="#i-chat"/></svg><span>WhatsApp</span></a>
 
-<!-- Firebase SDKs for Lead Capture -->
-<script src="https://www.gstatic.com/firebasejs/10.8.1/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore-compat.js"></script>
+<!-- Firebase SDKs for Lead Capture (lazy-loaded on form interaction to keep mobile TBT fast) -->
 <script>
-  const firebaseConfig = {
-    apiKey: "AIzaSyAPKi-0EjMjsA9q60rwEHeI2T9HTWPGklo",
-    authDomain: "ctrl-shift-solutions.firebaseapp.com",
-    projectId: "ctrl-shift-solutions",
-    storageBucket: "ctrl-shift-solutions.firebasestorage.app",
-    messagingSenderId: "958349968165",
-    appId: "1:958349968165:web:e11daa979fcff8f6f0d0cc"
-  };
-  firebase.initializeApp(firebaseConfig);
-  const db = firebase.firestore();
-  if ((location.hostname === '127.0.0.1' || location.hostname === 'localhost') && /[?&]emu=1\b/.test(location.search)) {
-    db.useEmulator('127.0.0.1', 8085);
+  let _dbPromise = null;
+  function loadScriptOnce(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src; s.async = true;
+      s.onload = resolve; s.onerror = reject;
+      document.head.appendChild(s);
+    });
+  }
+  function getDb() {
+    if (_dbPromise) return _dbPromise;
+    _dbPromise = (async () => {
+      await loadScriptOnce('https://www.gstatic.com/firebasejs/10.8.1/firebase-app-compat.js');
+      await loadScriptOnce('https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore-compat.js');
+      if (!firebase.apps.length) {
+        firebase.initializeApp({
+          apiKey: "AIzaSyAPKi-0EjMjsA9q60rwEHeI2T9HTWPGklo",
+          authDomain: "ctrl-shift-solutions.firebaseapp.com",
+          projectId: "ctrl-shift-solutions",
+          storageBucket: "ctrl-shift-solutions.firebasestorage.app",
+          messagingSenderId: "958349968165",
+          appId: "1:958349968165:web:e11daa979fcff8f6f0d0cc"
+        });
+      }
+      const db = firebase.firestore();
+      if ((location.hostname === '127.0.0.1' || location.hostname === 'localhost') && /[?&]emu=1\b/.test(location.search)) {
+        try { db.useEmulator('127.0.0.1', 8085); } catch (_) {}
+      }
+      return db;
+    })();
+    return _dbPromise;
   }
 </script>
 
@@ -667,6 +676,7 @@ body.menu-open{overflow:hidden}
   $$('.svc-select-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       if (serviceSelect && btn.dataset.service) serviceSelect.value = btn.dataset.service;
+      getDb().catch(() => {});
     });
   });
 
@@ -686,6 +696,7 @@ body.menu-open{overflow:hidden}
   /* quote form — writes to demo_requests (source: 'services') & calls /api/notify-lead */
   const quoteForm = $('#quoteForm');
   if (quoteForm) {
+    ['focusin', 'pointerdown'].forEach(ev => quoteForm.addEventListener(ev, () => getDb().catch(() => {}), { once: true }));
     quoteForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const f = e.target;
@@ -727,29 +738,30 @@ body.menu-open{overflow:hidden}
       const origBtn = submitBtn ? submitBtn.innerHTML : 'Submit Quote Request';
       if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Submitting...'; }
 
-      const storedRefCode = (typeof window.getStoredReferralCode === 'function') ? window.getStoredReferralCode() : '';
-      const leadData = {
-        schoolName,
-        ownerName,
-        phone: cleanPhone,
-        email: email || '',
-        studentCount: 0,
-        city: 'Not specified',
-        board: 'Not specified',
-        currentMethod: 'Services enquiry',
-        bestTimeToCall: 'Not specified',
-        service_type: serviceType,
-        budget_range: budgetRange,
-        message: msgText || ('Services enquiry: ' + serviceType),
-        status: 'new',
-        source: 'services',
-        ref_code: storedRefCode || null,
-        ref_verified: false,
-        submittedAt: firebase.firestore.FieldValue.serverTimestamp(),
-        createdAt: new Date().toISOString()
-      };
-
       try {
+        const db = await getDb();
+        const storedRefCode = (typeof window.getStoredReferralCode === 'function') ? window.getStoredReferralCode() : '';
+        const leadData = {
+          schoolName,
+          ownerName,
+          phone: cleanPhone,
+          email: email || '',
+          studentCount: 0,
+          city: 'Not specified',
+          board: 'Not specified',
+          currentMethod: 'Services enquiry',
+          bestTimeToCall: 'Not specified',
+          service_type: serviceType,
+          budget_range: budgetRange,
+          message: msgText || ('Services enquiry: ' + serviceType),
+          status: 'new',
+          source: 'services',
+          ref_code: storedRefCode || null,
+          ref_verified: false,
+          submittedAt: firebase.firestore.FieldValue.serverTimestamp(),
+          createdAt: new Date().toISOString()
+        };
+
         await db.collection('demo_requests').add(leadData);
         try {
           await fetch('/api/notify-lead', {
@@ -771,6 +783,11 @@ body.menu-open{overflow:hidden}
           console.error('Telegram notification error:', teleErr);
         }
         qnote.innerHTML = '<div class="fnote ok">Request received! We will reach out at <b>+91 ' + cleanPhone + '</b>.</div>';
+        try {
+          if (window.PitthuTracking) {
+            window.PitthuTracking.trackEvent('services_quote_submit', { service_type: serviceType, budget_range: budgetRange });
+          }
+        } catch (_) {}
         f.reset();
       } catch (err) {
         console.error('Quote request submission error:', err);
@@ -782,6 +799,7 @@ body.menu-open{overflow:hidden}
   }
 })();
 </script>
-<script src="js/ref-capture.js?v=v98.1"></script>
+<script src="js/ref-capture.js?v=v99"></script>
+<script src="js/marketing-tracking.js?v=v99" defer></script>
 </body>
 </html>

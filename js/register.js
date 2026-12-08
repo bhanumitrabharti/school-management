@@ -606,6 +606,14 @@
         }
 
         setStep(3);
+        try {
+          if (window.PitthuTracking) {
+            window.PitthuTracking.trackEvent('register_start', {
+              plan_requested: selectedPlan || 'starter',
+              has_ref: !!((referralCodeInput && referralCodeInput.value) || '').trim()
+            });
+          }
+        } catch (_) {}
         startOtpExpiryTimer();
         startResendCooldown(60);
 
@@ -817,6 +825,14 @@
         if (intro) intro.style.display = 'none';
 
         setStep(4);
+        try {
+          if (window.PitthuTracking) {
+            window.PitthuTracking.trackEvent('register_complete', {
+              plan_requested: selectedPlan || 'starter',
+              has_ref: !!((referralCodeInput && referralCodeInput.value) || '').trim()
+            });
+          }
+        } catch (_) {}
 
       } catch (err) {
         showAlert('Network error while completing registration. Please contact connect@ctrlshifts.in.');
