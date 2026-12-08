@@ -72,7 +72,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/images/favicon/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="/images/favicon/favicon-16.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/images/favicon/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/styles.css?v=v97.2">
+  <link rel="stylesheet" href="css/styles.css?v=v97.3">
   <script>
     (function() {
       var savedTheme = localStorage.getItem('erp_theme_preference') || 'dark';
@@ -471,27 +471,27 @@
 
   <!-- ==================== SCRIPTS ==================== -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/bcryptjs/2.4.3/bcrypt.min.js"></script>
-  <script src="js/ref-capture.js?v=v97.2"></script>
-  <script src="js/auth-utils.js?v=v97.2"></script>
-  <script src="js/storage-utils.js?v=v97.2"></script>
-  <script type="module" src="js/app.js?v=v97.2"></script>
-  <script type="module" src="js/utils.js?v=v97.2"></script>
-  <script type="module" src="js/students.js?v=v97.2"></script>
-  <script type="module" src="js/teachers.js?v=v97.2"></script>
-  <script type="module" src="js/attendance.js?v=v97.2"></script>
-  <script type="module" src="js/teacher-attendance.js?v=v97.2"></script>
-  <script type="module" src="js/fees.js?v=v97.2"></script>
-  <script type="module" src="js/accounts.js?v=v97.2"></script>
-  <script type="module" src="js/exams.js?v=v97.2"></script>
-  <script type="module" src="js/documents.js?v=v97.2"></script>
-  <script type="module" src="js/admin.js?v=v97.2"></script>
-  <script type="module" src="js/timetable.js?v=v97.2"></script>
-  <script type="module" src="js/help.js?v=v97.2"></script>
-  <script type="module" src="js/chatbot.js?v=v97.2"></script>
+  <script src="js/ref-capture.js?v=v97.3"></script>
+  <script src="js/auth-utils.js?v=v97.3"></script>
+  <script src="js/storage-utils.js?v=v97.3"></script>
+  <script type="module" src="js/app.js?v=v97.3"></script>
+  <script type="module" src="js/utils.js?v=v97.3"></script>
+  <script type="module" src="js/students.js?v=v97.3"></script>
+  <script type="module" src="js/teachers.js?v=v97.3"></script>
+  <script type="module" src="js/attendance.js?v=v97.3"></script>
+  <script type="module" src="js/teacher-attendance.js?v=v97.3"></script>
+  <script type="module" src="js/fees.js?v=v97.3"></script>
+  <script type="module" src="js/accounts.js?v=v97.3"></script>
+  <script type="module" src="js/exams.js?v=v97.3"></script>
+  <script type="module" src="js/documents.js?v=v97.3"></script>
+  <script type="module" src="js/admin.js?v=v97.3"></script>
+  <script type="module" src="js/timetable.js?v=v97.3"></script>
+  <script type="module" src="js/help.js?v=v97.3"></script>
+  <script type="module" src="js/chatbot.js?v=v97.3"></script>
   <!-- Service Worker Registration + Auto-Update Engine -->
   <script>
     // Single-source APP_VERSION initialization (must preserve client bundle version for stale detection)
-    window.APP_VERSION = window.APP_VERSION || 'v97.2';
+    window.APP_VERSION = window.APP_VERSION || 'v97.3';
 
     function updateVersionUI(ver, buildTime) {
       if (!ver) return;
@@ -719,6 +719,9 @@
       // Periodic check every 15 minutes
       setInterval(function() { checkServerVersion({ isBoot: false }); }, 15 * 60 * 1000);
 
+      // Track whether a controller was already active BEFORE register() so initial claims never show an upgrade banner
+      var hadPrevController = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+
       const registerSW = () => {
         navigator.serviceWorker.register('/sw.js')
           .then((reg) => {
@@ -733,9 +736,13 @@
         window.addEventListener('load', registerSW);
       }
 
-      // Once the new worker takes control, reload only on login screen
+      // Once the new worker takes control on a real upgrade, reload only on login screen
       var reloadingAfterUpdate = false;
       navigator.serviceWorker.addEventListener('controllerchange', function() {
+        if (!hadPrevController) {
+          hadPrevController = true;
+          return;
+        }
         if (reloadingAfterUpdate) return;
         var reloadToken = 'sw_controllerchange_' + (window.APP_VERSION || 'current');
         if (sessionStorage.getItem(reloadToken) || sessionStorage.getItem('sw_reloaded_' + (window.APP_VERSION || ''))) return;

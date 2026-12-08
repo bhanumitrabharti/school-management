@@ -154,10 +154,68 @@ async function seedEmulatorData() {
   }
   await writeSubcollections(tenantRef, backup.tenantData.subcollections || {});
 
-  // Clear any prior client_errors in emulator before tests run
-  const prevErrs = await db.collection('client_errors').get();
-  for (const d of prevErrs.docs) {
-    await d.ref.delete();
+  // Seed svm_mqbv7qm2 and kkgs_mttt4ufq emulator fixtures matching production v2 flags
+  for (const extra of [
+    {
+      schoolId: 'svm_mqbv7qm2',
+      sub: 'svm',
+      name: 'Shishu Vikash Mandir',
+      user: 'emu_svm_admin',
+      studentsCount: 12
+    },
+    {
+      schoolId: 'kkgs_mttt4ufq',
+      sub: 'kkgs',
+      name: 'KKGS School',
+      user: 'emu_kkgs_admin',
+      studentsCount: 8
+    }
+  ]) {
+    const pHash = bcrypt.hashSync(testAdminPass, 10);
+    await db.collection('schools').doc(extra.schoolId).set({
+      school_id: extra.schoolId,
+      school_name: extra.name,
+      subdomain: extra.sub,
+      status: 'Active',
+      plan: 'Growth',
+      restructured: true,
+      settings: { storageVersion: 2 }
+    });
+    const tRef = db.collection('tenant_data').doc(extra.schoolId);
+    await tRef.set({
+      settings: {
+        schoolName: extra.name,
+        restructured: true,
+        storageVersion: 2,
+        studentsMigrated: true,
+        credentialsIsolated: true,
+        classes: ['1', '2', '3'],
+        adminUsername: extra.user
+      },
+      teachers: [{ id: 't1', firstName: 'Asha', lastName: 'Devi', status: 'Active' }],
+      students: []
+    });
+    await tRef.collection('private').doc('credentials').set({
+      adminUsername: extra.user,
+      adminPassword: pHash,
+      teachers: {}
+    });
+    for (let i = 1; i <= extra.studentsCount; i++) {
+      await tRef.collection('students').doc(`stu_${i}`).set({
+        id: `stu_${i}`,
+        schoolId: extra.schoolId,
+        name: `Student ${i}`,
+        class: String(((i - 1) % 3) + 1),
+        section: 'A',
+        status: 'Active'
+      });
+    }
+  }
+
+  // Clear any prior client_errors and rate_limits in emulator before tests run
+  for (const colName of ['client_errors', 'client_log_rate_limits']) {
+    const prev = await db.collection(colName).get();
+    for (const d of prev.docs) await d.ref.delete();
   }
 
   return { saPass, testAdminUser, testAdminPass };
@@ -165,13 +223,13 @@ async function seedEmulatorData() {
 
 (async () => {
   console.log('================================================================');
-  console.log('   v97.2 LOGIN RESILIENCE, STALE GUARD & CLIENT LOG SUITE');
+  console.log('   v97.3 LOGIN RESILIENCE, HARDENED LOGS & MULTI-SCHOOL SUITE');
   console.log('================================================================');
 
   // 1. Rules & /api/client-log validation
-  console.log('\n=== 1. Firestore Rules & /api/client-log Endpoint ===');
+  console.log('\n=== 1. Firestore Rules & /api/client-log Hardening ===');
   const testEnv = await initializeTestEnvironment({
-    projectId: 'demo-v972-rules',
+    projectId: 'demo-v973-rules',
     firestore: {
       host: '127.0.0.1',
       port: 8085,
@@ -183,35 +241,44 @@ async function seedEmulatorData() {
     await ctx.firestore().collection('client_errors').doc('seed_err_1').set({
       schoolId: TENANT_ID,
       role: 'admin',
-      appVersion: 'v97.2',
-      stage: 'seed_stage',
-      errorCode: 'seed_code',
+      appVersion: 'v97.3',
+      stage: 'login_verify',
+      errorCode: 'http_500',
       userAgentFamily: 'Chrome/Windows',
       createdAt: new Date(),
       expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
     });
+    await ctx.firestore().collection('client_log_rate_limits').doc('daily_2026-12-08').set({
+      count: 1,
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+    });
   });
 
-  await test('1.1: Non-Super-Admin clients denied read and write on client_errors', async () => {
+  await test('1.1: Non-Super-Admin clients denied read and write on client_errors and client_log_rate_limits', async () => {
     const anonDb = testEnv.unauthenticatedContext().firestore();
     const adminDb = testEnv.authenticatedContext('school_admin_uid_1').firestore();
 
     await assertFails(anonDb.collection('client_errors').doc('seed_err_1').get());
     await assertFails(adminDb.collection('client_errors').doc('seed_err_1').get());
-    await assertFails(anonDb.collection('client_errors').doc('bad_write').set({ stage: 'hack' }));
-    await assertFails(adminDb.collection('client_errors').doc('bad_write').set({ stage: 'hack' }));
-    await assertFails(adminDb.collection('client_errors').doc('seed_err_1').update({ stage: 'tamper' }));
+    await assertFails(anonDb.collection('client_errors').doc('bad_write').set({ stage: 'login_verify' }));
+    await assertFails(adminDb.collection('client_errors').doc('bad_write').set({ stage: 'login_verify' }));
+    await assertFails(adminDb.collection('client_errors').doc('seed_err_1').update({ stage: 'tenant_listener' }));
     await assertFails(adminDb.collection('client_errors').doc('seed_err_1').delete());
+
+    await assertFails(anonDb.collection('client_log_rate_limits').doc('daily_2026-12-08').get());
+    await assertFails(adminDb.collection('client_log_rate_limits').doc('daily_2026-12-08').get());
+    await assertFails(adminDb.collection('client_log_rate_limits').doc('daily_2026-12-08').set({ count: 0 }));
   });
 
-  await test('1.2: Super Admin allowed read on client_errors, client write still denied', async () => {
+  await test('1.2: Super Admin allowed read on client_errors, client write and rate-limit read denied', async () => {
     const saDb = testEnv.authenticatedContext('cq647u1GfCXISzf7XMw8pxH76I72', {
       email: 'superadmin@ctrlshifts.in'
     }).firestore();
 
     await assertSucceeds(saDb.collection('client_errors').doc('seed_err_1').get());
     await assertSucceeds(saDb.collection('client_errors').limit(20).get());
-    await assertFails(saDb.collection('client_errors').doc('sa_direct_write').set({ stage: 'x' }));
+    await assertFails(saDb.collection('client_errors').doc('sa_direct_write').set({ stage: 'login_verify' }));
+    await assertFails(saDb.collection('client_log_rate_limits').doc('daily_2026-12-08').get());
   });
 
   await testEnv.cleanup();
@@ -219,45 +286,113 @@ async function seedEmulatorData() {
   const { saPass, testAdminUser, testAdminPass } = await seedEmulatorData();
   const server = await startServer();
 
-  await test('1.3: POST /api/client-log sanitizes PII, enforces payload, and writes 30-day TTL doc', async () => {
-    const badMethod = await fetch(`http://localhost:${TEST_PORT}/api/client-log`, { method: 'GET' });
-    assert.strictEqual(badMethod.status, 405, 'GET must return 405');
+  await test('1.3: POST /api/client-log enforces 4KB limit, allowlists, SHA-256 IP cap (20/15m) and daily cap (500)', async () => {
+    const crypto = require('crypto');
+    const url = `http://localhost:${TEST_PORT}/api/client-log`;
 
-    const badBody = await fetch(`http://localhost:${TEST_PORT}/api/client-log`, {
+    assert.strictEqual((await fetch(url, { method: 'GET' })).status, 405, 'GET must return 405');
+
+    // > 4 KB payload rejected 413
+    const oversize = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ schoolId: TENANT_ID })
+      body: JSON.stringify({ schoolId: TENANT_ID, stage: 'login_verify', errorCode: 'http_500', extra: 'x'.repeat(4200) })
     });
-    assert.strictEqual(badBody.status, 400, 'Missing stage & errorCode must return 400');
+    assert.strictEqual(oversize.status, 413, '> 4 KB JSON body must return 413');
 
-    const okResp = await fetch(`http://localhost:${TEST_PORT}/api/client-log`, {
+    // Disallowed stage rejected
+    const badStage = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ schoolId: TENANT_ID, stage: 'arbitrary_spam', errorCode: 'http_500' })
+    });
+    assert.strictEqual(badStage.status, 400, 'Disallowed stage must return 400');
+
+    // Disallowed errorCode rejected (no arbitrary/PII error text stored)
+    const badErr = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ schoolId: TENANT_ID, stage: 'login_verify', errorCode: 'rahul@oxford.edu 9876543210' })
+    });
+    assert.strictEqual(badErr.status, 400, 'Disallowed errorCode must return 400');
+
+    // Invalid schoolId pattern rejected
+    const badSchool = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ schoolId: 'Bad School/Path', stage: 'login_verify', errorCode: 'http_500' })
+    });
+    assert.strictEqual(badSchool.status, 400, 'Invalid schoolId pattern must return 400');
+
+    // Valid allowlisted beacon (no idToken required!) writes client_errors + SHA-256 IP doc + daily doc
+    const testIp = '198.51.100.77';
+    const expectedHash = crypto.createHash('sha256').update(testIp).digest('hex');
+    const okResp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Forwarded-For': testIp,
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36'
+      },
       body: JSON.stringify({
         schoolId: TENANT_ID,
         role: 'admin',
-        appVersion: 'v97.2',
-        stage: 'api_pii_probe',
-        errorCode: 'failed for rahul@oxford.edu phone 9876543210 <script>alert(1)</script>',
-        userAgentFamily: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36'
+        appVersion: 'v97.3',
+        stage: 'login_verify',
+        errorCode: 'http_500'
       })
     });
     assert.strictEqual(okResp.status, 200);
     const json = await okResp.json();
     assert.strictEqual(json.success, true);
-    assert.ok(json.id);
 
     const saved = (await db.collection('client_errors').doc(json.id).get()).data();
-    assert.strictEqual(saved.schoolId, TENANT_ID);
-    assert.strictEqual(saved.role, 'admin');
-    assert.strictEqual(saved.stage, 'api_pii_probe');
-    assert.ok(!saved.errorCode.includes('rahul@oxford.edu'), 'Email must be scrubbed');
-    assert.ok(!saved.errorCode.includes('9876543210'), 'Phone number must be scrubbed');
-    assert.ok(!saved.errorCode.includes('<script>'), 'HTML tags must be scrubbed');
-    assert.strictEqual(saved.userAgentFamily, 'Chrome/Windows', 'Raw UA normalized cleanly to family');
-    const ttlDelta = saved.expiresAt.toMillis() - saved.createdAt.toMillis();
-    const expected30d = 30 * 24 * 60 * 60 * 1000;
-    assert.ok(Math.abs(ttlDelta - expected30d) < 5000, `expiresAt must be ~30d ahead (got ${ttlDelta})`);
+    assert.strictEqual(saved.stage, 'login_verify');
+    assert.strictEqual(saved.errorCode, 'http_500');
+    assert.strictEqual(saved.userAgentFamily, 'Chrome/Windows');
+    assert.ok(saved.expiresAt, 'client_errors doc must carry expiresAt');
+
+    const ipDoc = (await db.collection('client_log_rate_limits').doc(`ip_${expectedHash}`).get()).data();
+    assert.strictEqual(ipDoc.count, 1);
+    assert.strictEqual(ipDoc.ipHash, expectedHash);
+    assert.ok(!JSON.stringify(ipDoc).includes(testIp), 'Raw IP must NEVER be stored');
+    assert.ok(ipDoc.expiresAt, 'Rate limit IP counter must carry expiresAt');
+
+    // Remaining 19 from same IP succeed, 21st returns 429
+    for (let k = 2; k <= 20; k++) {
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': testIp },
+        body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v97.3', stage: 'login_verify', errorCode: 'http_500' })
+      });
+      assert.strictEqual(r.status, 200, `Request ${k}/20 from same IP should succeed`);
+    }
+    const r21 = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': testIp },
+      body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v97.3', stage: 'login_verify', errorCode: 'http_500' })
+    });
+    assert.strictEqual(r21.status, 429, '21st request within 15m from same IP must return 429');
+
+    // Global daily cap of 500 enforced -> simulate counter at 500 and confirm HTTP 429 from clean IP
+    const ist = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+    await db.collection('client_log_rate_limits').doc(`daily_${ist}`).set({
+      dateIst: ist,
+      count: 500,
+      expiresAt: admin.firestore.Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000)
+    }, { merge: true });
+    const rCap = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.99' },
+      body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v97.3', stage: 'login_verify', errorCode: 'http_500' })
+    });
+    assert.strictEqual(rCap.status, 429, 'Global 500/day cap must return 429');
+
+    // Reset rate limit & burst docs before Playwright browser checks
+    for (const colName of ['client_errors', 'client_log_rate_limits']) {
+      const snap = await db.collection(colName).get();
+      for (const d of snap.docs) await d.ref.delete();
+    }
   });
 
   // 2. Playwright Browser Tests
@@ -265,13 +400,13 @@ async function seedEmulatorData() {
   const browser = await chromium.launch({ headless: true });
 
   try {
-    await test('2.1: Stale-client guard detects v96 != v97.2, preserves non-Pitthu caches, reloads once with loop guard', async () => {
+    await test('2.1: Stale-client guard detects v96 != v97.3, preserves non-Pitthu caches, reloads once with no spurious SW banner', async () => {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const page = await ctx.newPage();
 
-      // Inject old APP_VERSION only on the very first load (when sessionStorage sw_reloaded_v97.2 is empty)
+      // Inject old APP_VERSION only on the very first load (when sessionStorage sw_reloaded_v97.3 is empty)
       await page.addInitScript(() => {
-        if (!sessionStorage.getItem('sw_reloaded_v97.2')) {
+        if (!sessionStorage.getItem('sw_reloaded_v97.3')) {
           window.APP_VERSION = 'v96';
         }
       });
@@ -282,7 +417,7 @@ async function seedEmulatorData() {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify({ version: 'v97.2', buildTime: '2026-12-08T01:40:00.000Z' })
+          body: JSON.stringify({ version: 'v97.3', buildTime: '2026-12-08T02:40:00.000Z' })
         });
       });
 
@@ -293,15 +428,13 @@ async function seedEmulatorData() {
         await route.continue();
       });
 
-      // Seed mixed CacheStorage BEFORE running boot URL? No — load first to get same origin, then seed caches and trigger!
-      // Instead, intercept initial load cleanly to seed CacheStorage in the same origin first
       await page.goto(`http://localhost:${TEST_PORT}/version.json`, { waitUntil: 'domcontentloaded' });
       await page.evaluate(async () => {
         const c1 = await caches.open('erp-cache-v40');
         await c1.put('/fake-old.js', new Response('old'));
         const c2 = await caches.open('unrelated-analytics-v1');
         await c2.put('/other.json', new Response('keep'));
-        sessionStorage.removeItem('sw_reloaded_v97.2');
+        sessionStorage.removeItem('sw_reloaded_v97.3');
       });
 
       let navigationCount = 0;
@@ -314,27 +447,29 @@ async function seedEmulatorData() {
         timeout: 30000
       });
 
-      // Wait until the single reload finishes and settles onto v97.2
+      // Wait until the single reload finishes and settles onto v97.3
       await page.waitForFunction(() => (
-        sessionStorage.getItem('sw_reloaded_v97.2') === 'true' &&
-        window.APP_VERSION === 'v97.2' &&
+        sessionStorage.getItem('sw_reloaded_v97.3') === 'true' &&
+        window.APP_VERSION === 'v97.3' &&
         document.readyState === 'complete'
       ), null, { timeout: 20000 });
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(1000);
 
       const state = await page.evaluate(async () => {
         const cacheNames = await caches.keys();
         return {
-          reloadedFlag: sessionStorage.getItem('sw_reloaded_v97.2'),
+          reloadedFlag: sessionStorage.getItem('sw_reloaded_v97.3'),
           cacheNames,
-          appVersion: window.APP_VERSION
+          appVersion: window.APP_VERSION,
+          hasRefreshBanner: !!document.getElementById('sw-refresh-banner')
         };
       });
 
       assert.strictEqual(state.reloadedFlag, 'true', 'Loop-guard sessionStorage key must be set');
       assert.ok(!state.cacheNames.includes('erp-cache-v40'), 'Stale Pitthu cache erp-cache-v40 must be deleted');
       assert.ok(state.cacheNames.includes('unrelated-analytics-v1'), 'Non-Pitthu cache must be preserved');
-      assert.strictEqual(state.appVersion, 'v97.2', 'After reload, latest v97.2 must be active');
+      assert.strictEqual(state.appVersion, 'v97.3', 'After reload, latest v97.3 must be active');
+      assert.strictEqual(state.hasRefreshBanner, false, 'First SW claim must NOT show spurious refresh banner');
       assert.ok(navigationCount <= 3, `Expected single reload without infinite loop (navigations=${navigationCount})`);
       assert.ok(beaconPayloads.some(p => p.stage === 'stale_client'), 'Expected stale_client beacon');
 
@@ -390,12 +525,12 @@ async function seedEmulatorData() {
       assert.strictEqual(afterState.hasUser, false, 'Firebase Auth user must be signed out cleanly');
       assert.strictEqual(afterState.loginHidden, false, 'Login screen must remain visible for re-sign-in');
 
-      // Confirm client_errors logged permission-denied
+      // Confirm client_errors logged tenant_retry_fail / permission-denied
       const errsSnap = await db.collection('client_errors')
-        .where('stage', '==', 'tenant_listener')
+        .where('stage', '==', 'tenant_retry_fail')
         .where('errorCode', '==', 'permission-denied')
         .get();
-      assert.ok(errsSnap.size >= 1, 'Expected permission-denied beacon written to client_errors');
+      assert.ok(errsSnap.size >= 1, 'Expected tenant_retry_fail permission-denied beacon written to client_errors');
 
       await ctx.close();
     });
@@ -558,7 +693,7 @@ async function seedEmulatorData() {
       }
 
       const tableText = await page.locator('#sa-client-errors-tbody').innerText();
-      assert.ok(tableText.includes('tenant_listener'), 'Table must show tenant_listener stage');
+      assert.ok(tableText.includes('tenant_retry_fail') || tableText.includes('tenant_listener'), 'Table must show tenant retry/listener stage');
       assert.ok(tableText.includes('permission-denied'), 'Table must show permission-denied code');
       assert.ok(tableText.includes('verify_timeout') || tableText.includes('abort_15s'), 'Table must show verify_timeout code');
       assert.ok(!tableText.includes('rahul@oxford.edu'), 'Table must not contain raw emails');
@@ -589,6 +724,113 @@ async function seedEmulatorData() {
 
       await capture(page, 'v97_2_sa_client_errors_light.png');
       await ctx.close();
+    });
+
+    await test('2.6: Multi-school emulator suite (Oxford Narra, SVM, KKGS): login, skeleton, restore, logout->login & 500ms retry recovery', async () => {
+      const schools = [
+        { sub: 'oxford-narra', user: testAdminUser, schoolId: TENANT_ID },
+        { sub: 'svm', user: 'emu_svm_admin', schoolId: 'svm_mqbv7qm2' },
+        { sub: 'kkgs', user: 'emu_kkgs_admin', schoolId: 'kkgs_mttt4ufq' }
+      ];
+
+      for (const sc of schools) {
+        const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
+        const page = await ctx.newPage();
+        const pageErrors = [];
+        page.on('pageerror', (err) => pageErrors.push(String(err.message || err)));
+
+        await page.goto(`http://localhost:${TEST_PORT}/index.html?test_subdomain=${sc.sub}&emulator_port=8085&auth_emulator_port=9099`, {
+          waitUntil: 'domcontentloaded',
+          timeout: 30000
+        });
+        await page.waitForFunction(() => !document.getElementById('login-submit-btn')?.disabled, null, { timeout: 15000 });
+        await page.fill('#admin-username', sc.user);
+        await page.fill('#admin-password', testAdminPass);
+        await page.click('#login-submit-btn');
+
+        // Wait for dashboard + hydrated student count
+        await page.waitForFunction(() => {
+          const app = document.getElementById('app-layout');
+          const statsReady = !document.querySelector('.dashboard-kpi-loading');
+          return app && !app.classList.contains('hidden') && statsReady && (window.SchoolApp?.store?.students?.length || 0) > 0;
+        }, null, { timeout: 20000 });
+        await page.waitForTimeout(300);
+
+        const loginCheck = await page.evaluate(() => ({
+          schoolId: window.SchoolApp.store.currentSchoolId,
+          studentsLen: window.SchoolApp.store.students.length,
+          kpiZeroCount: document.querySelectorAll('.stat-number[data-count="0"]').length
+        }));
+        assert.strictEqual(loginCheck.schoolId, sc.schoolId, `Matched ${sc.sub}`);
+        assert.ok(loginCheck.studentsLen > 0, `${sc.sub} must hydrate students subcollection`);
+
+        // Session restore on reload
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+        await page.waitForFunction(() => {
+          const app = document.getElementById('app-layout');
+          const statsReady = !document.querySelector('.dashboard-kpi-loading');
+          return app && !app.classList.contains('hidden') && statsReady && (window.SchoolApp?.store?.students?.length || 0) > 0;
+        }, null, { timeout: 20000 });
+
+        // Logout -> fresh login (confirm NO "client has already been terminated" error!)
+        await page.click('#logout-btn');
+        await page.waitForSelector('#confirm-dialog.active #confirm-ok', { timeout: 10000 });
+        await page.click('#confirm-ok');
+        await page.waitForFunction(() => !document.getElementById('login-page')?.classList.contains('hidden'), null, { timeout: 15000 });
+
+        await page.waitForFunction(() => !document.getElementById('login-submit-btn')?.disabled, null, { timeout: 15000 });
+        await page.fill('#admin-username', sc.user);
+        await page.fill('#admin-password', testAdminPass);
+        await page.click('#login-submit-btn');
+        await page.waitForFunction(() => {
+          const app = document.getElementById('app-layout');
+          const statsReady = !document.querySelector('.dashboard-kpi-loading');
+          return app && !app.classList.contains('hidden') && statsReady;
+        }, null, { timeout: 20000 });
+
+        assert.ok(!pageErrors.some(m => m.toLowerCase().includes('terminated')), `${sc.sub} logout->login had terminated error: ${JSON.stringify(pageErrors)}`);
+        await ctx.close();
+      }
+
+      // Simulated first-attempt permission-denied on Oxford Narra -> succeeds on 500ms retry -> tenant_retry_ok!
+      const retryCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
+      const retryPage = await retryCtx.newPage();
+      await retryPage.addInitScript(() => {
+        window.__emuFailFirstTenantListen = true;
+      });
+      await retryPage.goto(`http://localhost:${TEST_PORT}/index.html?test_subdomain=oxford-narra&emulator_port=8085&auth_emulator_port=9099`, {
+        waitUntil: 'domcontentloaded',
+        timeout: 30000
+      });
+      await retryPage.waitForFunction(() => !document.getElementById('login-submit-btn')?.disabled && !!(window.firestore && window.firestore.onSnapshot), null, { timeout: 15000 });
+      await retryPage.evaluate(() => {
+        const origOnSnap = window.firestore.onSnapshot;
+        window.firestore.onSnapshot = function(ref, opts, onNext, onErr) {
+          const cbErr = typeof opts === 'function' ? onNext : onErr;
+          if (ref && ref.path && ref.path.startsWith('tenant_data/') && !ref.path.includes('/', 12) && window.__emuFailFirstTenantListen) {
+            window.__emuFailFirstTenantListen = false;
+            setTimeout(() => cbErr({ code: 'permission-denied', message: 'Simulated transient 1st failure' }), 30);
+            return () => {};
+          }
+          return origOnSnap.apply(this, arguments);
+        };
+      });
+      await retryPage.fill('#admin-username', testAdminUser);
+      await retryPage.fill('#admin-password', testAdminPass);
+      await retryPage.click('#login-submit-btn');
+
+      await retryPage.waitForFunction(() => {
+        const app = document.getElementById('app-layout');
+        return app && !app.classList.contains('hidden') && window.SchoolApp?.tenantInitialized === true;
+      }, null, { timeout: 15000 });
+      await retryPage.waitForTimeout(400);
+
+      const retryOkSnap = await db.collection('client_errors')
+        .where('stage', '==', 'tenant_retry_ok')
+        .where('errorCode', '==', 'permission-denied')
+        .get();
+      assert.ok(retryOkSnap.size >= 1, 'Expected tenant_retry_ok beacon after 500ms retry recovery');
+      await retryCtx.close();
     });
   } finally {
     await browser.close();

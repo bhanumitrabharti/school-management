@@ -880,5 +880,10 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // ── Client Log Rate Limit Counters — Admin SDK ONLY ───────────────────────
+    match /client_log_rate_limits/{docId} {
+      allow read, write: if false;
+    }
+
   }
 }

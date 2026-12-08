@@ -55,7 +55,7 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v97.2';
+window.APP_VERSION = window.APP_VERSION || 'v97.3';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
@@ -374,7 +374,7 @@ window.SchoolApp = {
       var payload = {
         schoolId: String(sid).slice(0, 64),
         role: String(role).slice(0, 16),
-        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v97.2').slice(0, 24),
+        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v97.3').slice(0, 24),
         stage: String(stage || 'unknown').slice(0, 40),
         errorCode: String(errorCode || 'unknown').slice(0, 80),
         userAgentFamily: this.getUserAgentFamily()
@@ -822,16 +822,19 @@ window.SchoolApp = {
     }
   },
 
-  resetTenantSession: function(newSchoolId) {
-    console.log('[Tenant Isolation] Tearing down tenant session. Transitioning to:', newSchoolId || 'none');
-
-    // 1. Unsubscribe main tenant listener
+  _unsubscribeAllListeners: function(includeSchoolsListener) {
     if (this.tenantListenerUnsubscribe) {
       try { this.tenantListenerUnsubscribe(); } catch (e) { console.warn('Error unsubscribing tenantListener:', e); }
       this.tenantListenerUnsubscribe = null;
     }
-
-    // 2. Unsubscribe and clear all attendance subcollection listeners
+    if (this._tenantRetryTimer) {
+      clearTimeout(this._tenantRetryTimer);
+      this._tenantRetryTimer = null;
+    }
+    if (includeSchoolsListener && this.schoolsListenerUnsubscribe) {
+      try { this.schoolsListenerUnsubscribe(); } catch (e) { console.warn('Error unsubscribing schoolsListener:', e); }
+      this.schoolsListenerUnsubscribe = null;
+    }
     if (this._attendanceListeners) {
       var aKeys = Object.keys(this._attendanceListeners);
       for (var i = 0; i < aKeys.length; i++) {
@@ -841,10 +844,6 @@ window.SchoolApp = {
       }
     }
     this._attendanceListeners = {};
-    this._attendanceMonths = {};
-    this._attendanceFirstSnapDone = {};
-
-    // 3. Unsubscribe and clear all fee subcollection listeners
     if (this._feesListeners) {
       var fKeys = Object.keys(this._feesListeners);
       for (var j = 0; j < fKeys.length; j++) {
@@ -854,10 +853,6 @@ window.SchoolApp = {
       }
     }
     this._feesListeners = {};
-    this._feesYears = {};
-    this._feesFirstSnapDone = {};
-
-    // 3b. Unsubscribe and clear student subcollection listener
     if (this._studentsSubcollectionUnsubscribe) {
       try { this._studentsSubcollectionUnsubscribe(); } catch (e) { console.warn('Error unsubscribing students listener:', e); }
       this._studentsSubcollectionUnsubscribe = null;
@@ -866,10 +861,28 @@ window.SchoolApp = {
       clearTimeout(this._studentsSubcollectionRetryTimer);
       this._studentsSubcollectionRetryTimer = null;
     }
+    if (this._teacherAttListenerUnsubscribe) {
+      try { this._teacherAttListenerUnsubscribe(); } catch (e) {}
+      this._teacherAttListenerUnsubscribe = null;
+    }
+  },
+
+  resetTenantSession: function(newSchoolId) {
+    console.log('[Tenant Isolation] Tearing down tenant session. Transitioning to:', newSchoolId || 'none');
+
+    // 1-3b. Unsubscribe tenant, attendance, fees, students and v2 listeners cleanly
+    this._unsubscribeAllListeners(false);
+
+    this._attendanceMonths = {};
+    this._attendanceFirstSnapDone = {};
+    this._feesYears = {};
+    this._feesFirstSnapDone = {};
     this._studentsSubcollectionSchoolId = null;
     this._studentsSubcollectionActive = false;
     this._studentsSubcollectionErrored = false;
     this._studentsSubcollectionErrorCount = 0;
+    this._studentsSubcollectionLoading = false;
+    this._v2SubcollectionsLoading = false;
     this.studentsSubcollectionReady = null;
     this._resolveStudentsSubcollectionReady = null;
     this._rejectStudentsSubcollectionReady = null;
@@ -1190,6 +1203,9 @@ window.SchoolApp = {
     }
 
     this._studentsSubcollectionSchoolId = schoolId;
+    if (!this._subcollectionEverLoaded) {
+      this._studentsSubcollectionLoading = true;
+    }
 
     // Keep studentsSubcollectionReady stable across snapshots
     if (!this.studentsSubcollectionReady) {
@@ -1234,14 +1250,19 @@ window.SchoolApp = {
         // Dual-read fallback: if subcollection is empty but root has students, fallback to root
         if (subStudents.length === 0 && Array.isArray(self.store.students) && self.store.students.length > 0 && !self._subcollectionEverLoaded) {
           console.warn('[Students Subcollection] Subcollection empty; retaining root fallback students.');
+          self._studentsSubcollectionLoading = false;
           if (self._resolveStudentsSubcollectionReady) {
             self._resolveStudentsSubcollectionReady(self.store.students);
             self._resolveStudentsSubcollectionReady = null;
             self._rejectStudentsSubcollectionReady = null;
           }
+          if (self.tenantInitialized && self.currentPage === 'dashboard' && typeof self.renderDashboard === 'function') {
+            self.renderDashboard();
+          }
           return;
         }
 
+        self._studentsSubcollectionLoading = false;
         self._subcollectionEverLoaded = true;
         self._lastServerStudentsMap = newServerMap;
         self.store.students = subStudents;
@@ -1256,7 +1277,9 @@ window.SchoolApp = {
         }
 
         // Auto-refresh active tab if relevant
-        if (self.tenantInitialized && self.activeTab === 'students' && typeof window.StudentsModule !== 'undefined' && typeof window.StudentsModule.render === 'function') {
+        if (self.tenantInitialized && self.currentPage === 'dashboard' && typeof self.renderDashboard === 'function') {
+          self.renderDashboard();
+        } else if (self.tenantInitialized && self.activeTab === 'students' && typeof window.StudentsModule !== 'undefined' && typeof window.StudentsModule.render === 'function') {
           window.StudentsModule.render();
         }
       }, function(err) {
@@ -1279,6 +1302,10 @@ window.SchoolApp = {
           }, backoffMs);
         } else {
           console.error('[Students Subcollection] Max retries (3) reached. Listener stopped.');
+          self._studentsSubcollectionLoading = false;
+          if (self.tenantInitialized && self.currentPage === 'dashboard' && typeof self.renderDashboard === 'function') {
+            self.renderDashboard();
+          }
           if (self._rejectStudentsSubcollectionReady) {
             self._rejectStudentsSubcollectionReady(err);
             self._rejectStudentsSubcollectionReady = null;
@@ -1299,6 +1326,10 @@ window.SchoolApp = {
           self._attachStudentsSubcollectionListener(schoolId);
         }, backoffMs);
       } else {
+        self._studentsSubcollectionLoading = false;
+        if (self.tenantInitialized && self.currentPage === 'dashboard' && typeof self.renderDashboard === 'function') {
+          self.renderDashboard();
+        }
         if (self._rejectStudentsSubcollectionReady) {
           self._rejectStudentsSubcollectionReady(e);
           self._rejectStudentsSubcollectionReady = null;
@@ -1760,13 +1791,14 @@ window.SchoolApp = {
   },
 
   loadV2Subcollections: async function(schoolId) {
-    if (!schoolId || !window.firestore || !window.db) return;
+    if (!schoolId || !window.firestore || !window.db || this._isLoggingOut) return;
     if (!this.currentUser || !this.isSchoolAccessVerified(schoolId)) {
       console.warn('[Listeners] loadV2Subcollections blocked: user unauthenticated or school_access unverified.');
       return;
     }
     var fs = window.firestore;
     var db = window.db;
+    this._v2SubcollectionsLoading = true;
 
     try {
       // 1. Current month teacher attendance (LOCAL month in IST)
@@ -1953,7 +1985,14 @@ window.SchoolApp = {
         await this.loadFeeActivityLogs(false);
       }
     } catch (e) {
-      console.warn('[loadV2Subcollections] Error loading subcollections for ' + schoolId, e);
+      if (!this._isLoggingOut) {
+        console.warn('[loadV2Subcollections] Error loading subcollections for ' + schoolId, e);
+      }
+    } finally {
+      this._v2SubcollectionsLoading = false;
+      if (!this._isLoggingOut && this.tenantInitialized && this.currentPage === 'dashboard' && typeof this.renderDashboard === 'function') {
+        this.renderDashboard();
+      }
     }
   },
 
@@ -3711,6 +3750,14 @@ window.SchoolApp = {
     var self = this;
     this._lastTenantAuthDenied = false;
     this._hydratedViaFallback = false;
+    this._tenantRetryCount = 0;
+    this._tenantRetryUsed = false;
+    this._tenantRetryInitialErrCode = '';
+    this._tenantRetryOutcomeLogged = false;
+    if (this._tenantRetryTimer) {
+      clearTimeout(this._tenantRetryTimer);
+      this._tenantRetryTimer = null;
+    }
     if (!schoolId) return Promise.resolve(false);
     
     // Ensure only ONE tenant root listener exists at a time
@@ -3759,6 +3806,10 @@ window.SchoolApp = {
         if (_serverFallbackTimer) {
           clearTimeout(_serverFallbackTimer);
           _serverFallbackTimer = null;
+        }
+        if (self._tenantRetryTimer) {
+          clearTimeout(self._tenantRetryTimer);
+          self._tenantRetryTimer = null;
         }
         var errEl = document.getElementById('login-error-msg');
         if (errEl && (errEl.textContent.includes('Loading is taking longer') || errEl.textContent.includes('Slow connection'))) {
@@ -3836,7 +3887,7 @@ window.SchoolApp = {
         }, 90000);
       }
 
-      function _handleUnauthorizedSession(reasonCode) {
+      function _handleUnauthorizedSession(reasonCode, opts) {
         console.warn('[Tenant Access] Unauthorized (' + (reasonCode || 'permission-denied') + ') for ' + schoolId + '; stopping retries.');
         self._lastTenantAuthDenied = true;
         _clearWatchdogTimers();
@@ -3861,7 +3912,9 @@ window.SchoolApp = {
           }
         } catch (_) {}
 
-        self.logClientError('tenant_listener', reasonCode || 'permission-denied', { schoolId: schoolId });
+        if (!(opts && opts.skipBeacon)) {
+          self.logClientError('tenant_listener', reasonCode || 'permission-denied', { schoolId: schoolId });
+        }
         if (!bypassLoader) self.hideLoader();
         self.showLoginPage();
         var authMsg = 'Session not authorised. Please sign in again.';
@@ -3904,7 +3957,12 @@ window.SchoolApp = {
               errEl.textContent = 'School data not initialized. Please contact connect@ctrlshifts.in';
               errEl.style.display = 'block';
             }
-            if (!firstResolveCalled) {
+            if (self.tenantListenerUnsubscribe && self._tenantRetryUsed && !self._tenantRetryOutcomeLogged) {
+            self._tenantRetryOutcomeLogged = true;
+            self.logClientError('tenant_retry_ok', self._tenantRetryInitialErrCode || 'permission-denied', { schoolId: schoolId });
+          }
+
+          if (!firstResolveCalled) {
               firstResolveCalled = true;
               resolve(false);
             }
@@ -4148,6 +4206,11 @@ window.SchoolApp = {
             }
           }
 
+          if (self.tenantListenerUnsubscribe && self._tenantRetryUsed && !self._tenantRetryOutcomeLogged) {
+            self._tenantRetryOutcomeLogged = true;
+            self.logClientError('tenant_retry_ok', self._tenantRetryInitialErrCode || 'permission-denied', { schoolId: schoolId });
+          }
+
           if (!firstResolveCalled) {
             firstResolveCalled = true;
             _clearWatchdogTimers();
@@ -4166,6 +4229,11 @@ window.SchoolApp = {
             errElHyd.textContent = 'Could not load school data. Please sign in again.';
             errElHyd.style.display = 'block';
           }
+          if (self.tenantListenerUnsubscribe && self._tenantRetryUsed && !self._tenantRetryOutcomeLogged) {
+            self._tenantRetryOutcomeLogged = true;
+            self.logClientError('tenant_retry_ok', self._tenantRetryInitialErrCode || 'permission-denied', { schoolId: schoolId });
+          }
+
           if (!firstResolveCalled) {
             firstResolveCalled = true;
             resolve(false);
@@ -4188,14 +4256,75 @@ window.SchoolApp = {
           _clearWatchdogTimers();
           self.updateConnectionIndicator(true);
 
-          // Security / session expired error handling: stop retrying immediately
+          // Security / session expired error handling: one fast 500ms retry ONLY on unauthenticated OR <5s post-login with verified school_access/{uid}
           var errCode = error && error.code ? error.code : '';
           if (errCode === 'permission-denied' || errCode === 'unauthenticated') {
+            var nowTs = Date.now();
+            var withinAuth5s = !!(self._lastAuthSuccessTimestamp && (nowTs - self._lastAuthSuccessTimestamp < 5000));
+            var canRetryOnce = (self._tenantRetryCount === 0) && (errCode === 'unauthenticated' || withinAuth5s);
+            if (canRetryOnce) {
+              self._tenantRetryCount = 1;
+              self._tenantRetryUsed = true;
+              self._tenantRetryInitialErrCode = errCode;
+              if (self.tenantListenerUnsubscribe) {
+                try { self.tenantListenerUnsubscribe(); } catch (_) {}
+                self.tenantListenerUnsubscribe = null;
+              }
+              console.warn('[Tenant Access] Transient ' + errCode + '; retrying once after 500ms for ' + schoolId);
+              self._tenantRetryTimer = setTimeout(async function() {
+                self._tenantRetryTimer = null;
+                try {
+                  var fbUser = window.auth && window.auth.currentUser;
+                  if (!fbUser) {
+                    if (!self._tenantRetryOutcomeLogged) {
+                      self._tenantRetryOutcomeLogged = true;
+                      self.logClientError('tenant_retry_fail', 'unauthenticated', { schoolId: schoolId });
+                    }
+                    _handleUnauthorizedSession('unauthenticated', { skipBeacon: true });
+                    return;
+                  }
+                  await fbUser.getIdToken(true);
+                  if (window.firestore && window.db && typeof window.firestore.getDoc === 'function') {
+                    var saRef = window.firestore.doc(window.db, 'school_access', fbUser.uid);
+                    var saSnap = await window.firestore.getDoc(saRef);
+                    if (!saSnap || !saSnap.exists() || !saSnap.data() || saSnap.data().schoolId !== schoolId) {
+                      if (!self._tenantRetryOutcomeLogged) {
+                        self._tenantRetryOutcomeLogged = true;
+                        self.logClientError('tenant_retry_fail', errCode, { schoolId: schoolId });
+                      }
+                      _handleUnauthorizedSession(errCode, { skipBeacon: true });
+                      return;
+                    }
+                  }
+                  _attachTenantListener();
+                } catch (retryErr) {
+                  var retryCode = (retryErr && retryErr.code) ? retryErr.code : errCode;
+                  if (!self._tenantRetryOutcomeLogged) {
+                    self._tenantRetryOutcomeLogged = true;
+                    self.logClientError('tenant_retry_fail', retryCode, { schoolId: schoolId });
+                  }
+                  _handleUnauthorizedSession(retryCode, { skipBeacon: true });
+                }
+              }, 500);
+              return;
+            }
+
+            if (self._tenantRetryUsed && !self._tenantRetryOutcomeLogged) {
+              self._tenantRetryOutcomeLogged = true;
+              self.logClientError('tenant_retry_fail', errCode, { schoolId: schoolId });
+              _handleUnauthorizedSession(errCode, { skipBeacon: true });
+              return;
+            }
             _handleUnauthorizedSession(errCode);
             return;
           }
 
           self.logClientError('tenant_listener', errCode || 'snapshot_error', { schoolId: schoolId });
+          if (self.tenantListenerUnsubscribe && self._tenantRetryUsed && !self._tenantRetryOutcomeLogged) {
+            self._tenantRetryOutcomeLogged = true;
+            self.logClientError('tenant_retry_ok', self._tenantRetryInitialErrCode || 'permission-denied', { schoolId: schoolId });
+          }
+
           if (!firstResolveCalled) {
             firstResolveCalled = true;
             if (!bypassLoader) self.hideLoader();
@@ -5216,6 +5345,7 @@ window.SchoolApp = {
 
   // ---------- Authentication ----------
   login: async function(role, credentials) {
+    this._isLoggingOut = false;
     this._loginInProgress = true;
     console.log("Login attempt started");
 
@@ -5422,6 +5552,10 @@ window.SchoolApp = {
   logout: async function(options) {
     var force = options && options.force;
     var flushTimeout = (options && options.timeout) || 2500;
+    this._isLoggingOut = true;
+
+    // Unsubscribe all live Firestore listeners BEFORE flushing/terminating client (prevents "client has already been terminated")
+    this._unsubscribeAllListeners(true);
 
     var waitFn = (window.firestore && window.firestore.waitForPendingWrites) || waitForPendingWrites;
     var termFn = (window.firestore && window.firestore.terminate) || terminate;
@@ -5438,6 +5572,7 @@ window.SchoolApp = {
         ]);
       } catch (flushErr) {
         if (!force) {
+          this._isLoggingOut = false;
           console.warn('[Logout] Pending writes could not be flushed (device offline/slow):', flushErr);
           this.showToast('Some changes are not synced yet — connect to internet before logging out', 'warning');
           return false;
@@ -5448,9 +5583,9 @@ window.SchoolApp = {
     // Pending writes flushed successfully: terminate Firestore & clear IndexedDB persistence
     try {
       if (window.db && typeof termFn === 'function') {
-        await termFn(window.db);
+        await termFn(window.db).catch(function() {});
         if (typeof clearFn === 'function') {
-          await clearFn(window.db);
+          await clearFn(window.db).catch(function() {});
         }
         createFirestoreInstance();
       }
@@ -5471,13 +5606,8 @@ window.SchoolApp = {
     this.currentUser = null;
     this.currentPage = 'dashboard';
     
-    // Hard session teardown: unsubscribe listeners, clear caches and reset store
+    // Hard session teardown: clear caches and reset store
     this.resetTenantSession('');
-
-    if (this.schoolsListenerUnsubscribe) {
-      try { this.schoolsListenerUnsubscribe(); } catch (e) {}
-      this.schoolsListenerUnsubscribe = null;
-    }
 
     // Reset sidebar nav to default template
     var navContainer = document.querySelector('.sidebar-nav');
@@ -7477,12 +7607,21 @@ window.SchoolApp = {
       html += '</div>';
     }
 
-    // Stats Grid
+    // Stats Grid (show loading skeleton while subcollections hydrate so 0s never flash)
+    var isHydratingSubcollections = !!(this._studentsSubcollectionLoading || this._v2SubcollectionsLoading);
+    var kpiSkeleton = '<span class="dashboard-kpi-loading" aria-busy="true" style="font-size:18px; opacity:0.55;">Loading…</span>';
     html += '<div class="stats-grid">';
-    html += '<div class="stat-card purple" style="cursor: pointer;" onclick="SchoolApp.navigate(\'students\')" title="View Students"><div class="stat-icon"><span class="material-icons-round">groups</span></div><div class="stat-info"><div class="stat-number" data-count="' + totalStudents + '">0</div><div class="stat-label">Total Students (Active)</div><div style="font-size:11px; color:var(--text-secondary); margin-top:3px; display:flex; gap:6px; flex-wrap:wrap;"><span class="badge badge-warning" style="font-size:10px; padding:1px 6px;">Inactive: ' + inactiveStudentsCount + '</span><span class="badge badge-secondary" style="font-size:10px; padding:1px 6px;">Left: ' + leftStudentsCount + '</span></div></div></div>';
-    html += '<div class="stat-card cyan" style="cursor: pointer;" onclick="SchoolApp.navigate(\'teachers\')" title="View Teachers"><div class="stat-icon"><span class="material-icons-round">person</span></div><div class="stat-info"><div class="stat-number" data-count="' + totalTeachers + '">0</div><div class="stat-label">Total Teachers</div></div></div>';
-    html += '<div class="stat-card green" style="cursor: pointer;" onclick="SchoolApp.navigate(\'attendance\')" title="View Attendance"><div class="stat-icon"><span class="material-icons-round">check_circle</span></div><div class="stat-info"><div class="stat-number" data-count="' + attendancePerc + '">0</div><div class="stat-label">Today\'s Attendance %</div></div></div>';
-    html += '<div class="stat-card amber" style="cursor: pointer;" onclick="SchoolApp.navigate(\'admin\')" title="View Class Management"><div class="stat-icon"><span class="material-icons-round">class</span></div><div class="stat-info"><div class="stat-number" data-count="' + totalClasses + '">0</div><div class="stat-label">Total Classes</div></div></div>';
+    if (isHydratingSubcollections) {
+      html += '<div class="stat-card purple"><div class="stat-icon"><span class="material-icons-round">groups</span></div><div class="stat-info"><div class="stat-number">' + kpiSkeleton + '</div><div class="stat-label">Total Students (Active)</div></div></div>';
+      html += '<div class="stat-card cyan"><div class="stat-icon"><span class="material-icons-round">person</span></div><div class="stat-info"><div class="stat-number">' + kpiSkeleton + '</div><div class="stat-label">Total Teachers</div></div></div>';
+      html += '<div class="stat-card green"><div class="stat-icon"><span class="material-icons-round">check_circle</span></div><div class="stat-info"><div class="stat-number">' + kpiSkeleton + '</div><div class="stat-label">Today\'s Attendance %</div></div></div>';
+      html += '<div class="stat-card amber"><div class="stat-icon"><span class="material-icons-round">class</span></div><div class="stat-info"><div class="stat-number">' + kpiSkeleton + '</div><div class="stat-label">Total Classes</div></div></div>';
+    } else {
+      html += '<div class="stat-card purple" style="cursor: pointer;" onclick="SchoolApp.navigate(\'students\')" title="View Students"><div class="stat-icon"><span class="material-icons-round">groups</span></div><div class="stat-info"><div class="stat-number" data-count="' + totalStudents + '">0</div><div class="stat-label">Total Students (Active)</div><div style="font-size:11px; color:var(--text-secondary); margin-top:3px; display:flex; gap:6px; flex-wrap:wrap;"><span class="badge badge-warning" style="font-size:10px; padding:1px 6px;">Inactive: ' + inactiveStudentsCount + '</span><span class="badge badge-secondary" style="font-size:10px; padding:1px 6px;">Left: ' + leftStudentsCount + '</span></div></div></div>';
+      html += '<div class="stat-card cyan" style="cursor: pointer;" onclick="SchoolApp.navigate(\'teachers\')" title="View Teachers"><div class="stat-icon"><span class="material-icons-round">person</span></div><div class="stat-info"><div class="stat-number" data-count="' + totalTeachers + '">0</div><div class="stat-label">Total Teachers</div></div></div>';
+      html += '<div class="stat-card green" style="cursor: pointer;" onclick="SchoolApp.navigate(\'attendance\')" title="View Attendance"><div class="stat-icon"><span class="material-icons-round">check_circle</span></div><div class="stat-info"><div class="stat-number" data-count="' + attendancePerc + '">0</div><div class="stat-label">Today\'s Attendance %</div></div></div>';
+      html += '<div class="stat-card amber" style="cursor: pointer;" onclick="SchoolApp.navigate(\'admin\')" title="View Class Management"><div class="stat-icon"><span class="material-icons-round">class</span></div><div class="stat-info"><div class="stat-number" data-count="' + totalClasses + '">0</div><div class="stat-label">Total Classes</div></div></div>';
+    }
     html += '</div>';
 
     // Digital Notice Board Widget
@@ -7571,6 +7710,8 @@ window.SchoolApp = {
         html += '<div class="chart-bar-wrapper"><div class="chart-bar" style="height: ' + height + 'px; background: linear-gradient(180deg, var(--accent-secondary), var(--accent-primary))"><div class="chart-bar-value">' + val + '</div></div><div class="chart-label">' + k + '</div></div>';
       });
       html += '</div></div>';
+    } else if (isHydratingSubcollections) {
+      html += '<div class="empty-state"><span class="material-icons-round">hourglass_empty</span><h3>Loading…</h3><p>Syncing student distribution…</p></div>';
     } else {
       html += '<div class="empty-state"><span class="material-icons-round">pie_chart</span><h3>No Students</h3><p>Add students to see the distribution.</p></div>';
     }
@@ -7736,21 +7877,23 @@ window.SchoolApp = {
 
     var html = '';
 
-    // Stats Grid
+    // Stats Grid (show loading skeleton while subcollections hydrate)
+    var isTeacherHydrating = !!(this._studentsSubcollectionLoading || this._v2SubcollectionsLoading);
+    var tKpiSkeleton = '<span class="dashboard-kpi-loading" aria-busy="true" style="font-size:18px; opacity:0.55;">Loading…</span>';
     html += '<div class="stats-grid">';
     
     // Class Strength Card
     var classLabel = ctClasses.length > 0 ? 'My Class Strength (' + ctClasses.map(function(c) { return c.class + '-' + c.section; }).join(', ') + ')' : 'My Class Strength';
-    html += '<div class="stat-card purple" style="cursor: pointer;" onclick="SchoolApp.navigate(\'students\')" title="View My Students"><div class="stat-icon"><span class="material-icons-round">groups</span></div><div class="stat-info"><div class="stat-number" data-count="' + classStrength + '">0</div><div class="stat-label">' + classLabel + '</div></div></div>';
+    html += '<div class="stat-card purple" style="cursor: pointer;" onclick="SchoolApp.navigate(\'students\')" title="View My Students"><div class="stat-icon"><span class="material-icons-round">groups</span></div><div class="stat-info"><div class="stat-number"' + (isTeacherHydrating ? '>' + tKpiSkeleton : ' data-count="' + classStrength + '">0') + '</div><div class="stat-label">' + classLabel + '</div></div></div>';
     
     // Class Attendance Card
-    html += '<div class="stat-card green" style="cursor: pointer;" onclick="SchoolApp.navigate(\'attendance\')" title="View Attendance"><div class="stat-icon"><span class="material-icons-round">check_circle</span></div><div class="stat-info"><div class="stat-number" data-count="' + ctAttendancePerc + '">0</div><div class="stat-label">Class Attendance (Today)</div></div></div>';
+    html += '<div class="stat-card green" style="cursor: pointer;" onclick="SchoolApp.navigate(\'attendance\')" title="View Attendance"><div class="stat-icon"><span class="material-icons-round">check_circle</span></div><div class="stat-info"><div class="stat-number"' + (isTeacherHydrating ? '>' + tKpiSkeleton : ' data-count="' + ctAttendancePerc + '">0') + '</div><div class="stat-label">Class Attendance (Today)</div></div></div>';
     
     // Teaching Periods Card
-    html += '<div class="stat-card amber" style="cursor: pointer;" onclick="SchoolApp.navigate(\'timetable\')" title="View Timetable"><div class="stat-icon"><span class="material-icons-round">class</span></div><div class="stat-info"><div class="stat-number" data-count="' + upcomingCount + '">0</div><div class="stat-label">My Teaching Periods</div></div></div>';
+    html += '<div class="stat-card amber" style="cursor: pointer;" onclick="SchoolApp.navigate(\'timetable\')" title="View Timetable"><div class="stat-icon"><span class="material-icons-round">class</span></div><div class="stat-info"><div class="stat-number"' + (isTeacherHydrating ? '>' + tKpiSkeleton : ' data-count="' + upcomingCount + '">0') + '</div><div class="stat-label">My Teaching Periods</div></div></div>';
     
     // Teacher's own Attendance Card
-    html += '<div class="stat-card cyan" style="cursor: pointer;" onclick="SchoolApp.navigate(\'teacher-attendance\')" title="View My Attendance"><div class="stat-icon"><span class="material-icons-round">fingerprint</span></div><div class="stat-info"><div class="stat-number" data-count="' + teacherAttendancePerc + '">0</div><div class="stat-label">My Attendance % (This Month)</div></div></div>';
+    html += '<div class="stat-card cyan" style="cursor: pointer;" onclick="SchoolApp.navigate(\'teacher-attendance\')" title="View My Attendance"><div class="stat-icon"><span class="material-icons-round">fingerprint</span></div><div class="stat-info"><div class="stat-number"' + (isTeacherHydrating ? '>' + tKpiSkeleton : ' data-count="' + teacherAttendancePerc + '">0') + '</div><div class="stat-label">My Attendance % (This Month)</div></div></div>';
     html += '</div>';
 
     // Digital Notice Board Widget (published notices only)

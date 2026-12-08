@@ -69,9 +69,9 @@ function startServer() {
   const app = express();
   app.use(express.json());
 
-  // Serve v97 (before) snapshot cleanly for before/after visual verification
-  const beforeHtmlRaw = getGitFile('main', 'super-admin.html');
-  const beforeJs = getGitFile('main', 'js/super-admin.js');
+  // Serve pre-v97.1 (before) snapshot cleanly for before/after visual verification
+  const beforeHtmlRaw = getGitFile('d473a85', 'super-admin.html');
+  const beforeJs = getGitFile('d473a85', 'js/super-admin.js');
   if (beforeHtmlRaw && beforeJs) {
     const beforeHtml = beforeHtmlRaw.replace(
       /src="\.\/js\/super-admin\.js([^"]*)"/,
@@ -258,8 +258,8 @@ async function seedEmulatorData() {
   const browser = await chromium.launch({ headless: true });
 
   try {
-    // Capture BEFORE screenshot on main (v97) if available in git
-    if (getGitFile('main', 'super-admin.html')) {
+    // Capture BEFORE screenshot on pre-v97.1 baseline (d473a85) if available in git
+    if (getGitFile('d473a85', 'super-admin.html')) {
       const beforeCtx = await browser.newContext({
         viewport: { width: 1440, height: 900 },
         serviceWorkers: 'block'

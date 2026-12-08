@@ -266,8 +266,13 @@ async function runAllTests() {
   // =========================================================================
   console.log('\n--- Scenario A: Cache snapshot followed by permission-denied stops after 3 retries ---');
   {
-    // A1: Tenant Root Listener (v97.2 fail-closed immediately on permission-denied)
+    // A1: Tenant Root Listener (v97.3: 1 fast retry at 500ms within 5s, then fail closed on 2nd denial)
     const env = createEnvironment();
+    const loggedBeacons = [];
+    env.sandbox.fetch = (_url, opts) => {
+      try { if (opts && opts.body) loggedBeacons.push(JSON.parse(opts.body)); } catch (_) {}
+      return Promise.resolve({ ok: true, json: async () => ({ success: true }) });
+    };
     let initPromiseResolved = false;
     let initResult = null;
     env.app.initTenantStore('test_school', true).then(res => {
@@ -282,20 +287,31 @@ async function runAllTests() {
     l1.onNext({ metadata: { fromCache: true }, exists: () => false, data: () => null });
     assert.strictEqual(env.app._tenantRetryCount || 0, 0, 'Retry counter stays 0');
 
-    // Permission-denied error occurs -> immediate fail-closed (0 retries)
+    // First permission-denied within 5s -> schedules 1 retry at 500ms
     l1.onError({ code: 'permission-denied' });
-    assert.strictEqual(env.app._tenantRetryCount || 0, 0, 'v97.2: 0 retries on tenant permission-denied');
-    assert.strictEqual(l1.unsubscribed, true, 'Listener unsubscribed immediately');
-    assert.strictEqual(env.getLoginPageCalls(), 1, 'showLoginPage called immediately');
+    assert.strictEqual(env.app._tenantRetryCount, 1, 'Scheduled exactly 1 fast retry');
+    assert.strictEqual(l1.unsubscribed, true, 'Original listener unsubscribed');
+    assert.strictEqual(env.getLoginPageCalls(), 0, 'Not logged out before fast retry executes');
+
+    // Advance 500ms -> fast retry checks school_access + refreshes token + attaches l2
+    await env.advanceTimers(500);
+    assert.strictEqual(env.activeListeners.length, 2, '2nd listener attached on 500ms retry');
+    let l2 = env.getLatestListener();
+
+    // 2nd permission-denied -> immediately fails closed (no 2nd retry)
+    l2.onError({ code: 'permission-denied' });
+    assert.strictEqual(env.app._tenantRetryCount || 0, 0, 'Retry counter reset on terminal unauthorized fail');
+    assert.strictEqual(env.getLoginPageCalls(), 1, 'showLoginPage called after retry fails');
     assert.ok(env.getToasts().some(t => t.msg === 'Session not authorised. Please sign in again.'), 'Expected unauthorised toast emitted');
+    assert.ok(loggedBeacons.some(b => b.stage === 'tenant_retry_fail'), 'Expected tenant_retry_fail beacon');
     await Promise.resolve();
     assert.strictEqual(initPromiseResolved, true, 'initTenantStore promise resolved');
     assert.strictEqual(initResult, false, 'initTenantStore resolved false on failure');
 
-    // Advance time further: ensure no retry loop or watchdog fires
+    // Advance time further: ensure no unbounded loop
     await env.advanceTimers(50000);
-    assert.strictEqual(env.activeListeners.length, 1, 'No further listeners attached after fail-closed');
-    recordPass('A1: Tenant permission-denied fails closed immediately (0 retries, clear toast)');
+    assert.strictEqual(env.activeListeners.length, 2, 'No further listeners attached after fail-closed');
+    recordPass('A1: Tenant permission-denied retries once at 500ms then fails closed (tenant_retry_fail)');
   }
 
   {
@@ -386,18 +402,35 @@ async function runAllTests() {
   // =========================================================================
   console.log('\n--- Scenario B: Token refresh throws on attempt 1 -> attempt 2 still scheduled ---');
   {
-    // B1: Tenant unauthenticated error fails closed immediately (0 retries)
+    // B1: Tenant unauthenticated error retries once at 500ms and logs tenant_retry_ok on recovery
     const env = createEnvironment();
+    const loggedB1 = [];
+    env.sandbox.fetch = (_url, opts) => {
+      try { if (opts && opts.body) loggedB1.push(JSON.parse(opts.body)); } catch (_) {}
+      return Promise.resolve({ ok: true, json: async () => ({ success: true }) });
+    };
     let resB1 = null;
     env.app.initTenantStore('test_school', true).then(r => { resB1 = r; });
     let l1 = env.getLatestListener();
 
     l1.onError({ code: 'unauthenticated' });
-    assert.strictEqual(env.app._tenantRetryCount || 0, 0, '0 retries on unauthenticated');
-    assert.strictEqual(env.getLoginPageCalls(), 1, 'Immediate logout on unauthenticated');
+    assert.strictEqual(env.app._tenantRetryCount, 1, '1 retry scheduled on unauthenticated');
+    assert.strictEqual(env.getLoginPageCalls(), 0, 'Not logged out yet');
+
+    await env.advanceTimers(500);
+    assert.strictEqual(env.activeListeners.length, 2, '2nd listener attached after 500ms');
+    let l2 = env.getLatestListener();
+    l2.onNext({
+      metadata: { fromCache: false },
+      exists: () => true,
+      data: () => ({ settings: { schoolName: 'Test School' } })
+    });
     await Promise.resolve();
-    assert.strictEqual(resB1, false, 'initTenantStore resolved false');
-    recordPass('B1: Tenant unauthenticated error fails closed immediately');
+    await Promise.resolve();
+    assert.strictEqual(resB1, true, 'initTenantStore resolved true on retry');
+    assert.strictEqual(env.getLoginPageCalls(), 0, 'Zero logouts after recovery');
+    assert.ok(loggedB1.some(b => b.stage === 'tenant_retry_ok'), 'Expected tenant_retry_ok beacon');
+    recordPass('B1: Tenant unauthenticated retries once at 500ms and logs tenant_retry_ok on recovery');
   }
 
   {
@@ -514,20 +547,20 @@ async function runAllTests() {
   // =========================================================================
   console.log('\n--- Scenario D: Denial after 20s window & role restrictions ---');
   {
-    // D1: Tenant denial after 20s auth window triggers immediate logout (0 retries)
+    // D1: Tenant denial after 5s auth window triggers immediate logout (0 retries)
     const env = createEnvironment();
-    env.app._lastAuthSuccessTimestamp = env.getVirtualTime() - 25000; // 25s ago
+    env.app._lastAuthSuccessTimestamp = env.getVirtualTime() - 25000; // 25s ago (>5s)
     env.app.initTenantStore('test_school', true);
     let l1 = env.getLatestListener();
 
     l1.onError({ code: 'permission-denied' });
 
-    assert.strictEqual(env.getLoginPageCalls(), 1, 'Immediate logout called on permission-denied');
+    assert.strictEqual(env.getLoginPageCalls(), 1, 'Immediate logout called on permission-denied outside 5s window');
     assert.strictEqual(env.app._tenantRetryCount || 0, 0, 'No retry incremented');
 
     await env.advanceTimers(50000);
     assert.strictEqual(env.activeListeners.length, 1, 'No new listeners attached and no watchdog loop');
-    recordPass('D1: Tenant denial outside 20s window triggers immediate logout (0 retries)');
+    recordPass('D1: Tenant denial outside 5s window triggers immediate logout (0 retries)');
   }
 
   {
