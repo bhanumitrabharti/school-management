@@ -119,6 +119,7 @@ window.saAuth = auth;
         search: '',
         status: 'all',
         source: 'all',
+        serviceType: 'all',
         overdueOnly: false,
         showTest: false
     };
@@ -1497,8 +1498,10 @@ window.saAuth = auth;
             if (!saLeadsState.showTest && isTest) return false;
             var status = (lead.status || 'new').toLowerCase();
             var effSource = (lead.source || 'website').toLowerCase();
+            var effServiceType = (lead.service_type || '').toLowerCase();
             if (saLeadsState.status !== 'all' && status !== saLeadsState.status) return false;
             if (saLeadsState.source !== 'all' && effSource !== saLeadsState.source) return false;
+            if (saLeadsState.serviceType !== 'all' && effServiceType !== saLeadsState.serviceType) return false;
             if (saLeadsState.overdueOnly) {
                 var fDate = lead.next_followup_date ? String(lead.next_followup_date).slice(0, 10) : '';
                 if (!fDate || fDate >= todayIst || status === 'converted' || status === 'lost') return false;
@@ -1508,18 +1511,21 @@ window.saAuth = auth;
                 (lead.schoolName || '').toLowerCase().includes(queryVal) ||
                 (lead.ownerName || '').toLowerCase().includes(queryVal) ||
                 (lead.phone || '').toLowerCase().includes(queryVal) ||
+                (lead.email || '').toLowerCase().includes(queryVal) ||
                 (lead.city || '').toLowerCase().includes(queryVal) ||
-                (lead.owner || '').toLowerCase().includes(queryVal)
+                (lead.owner || '').toLowerCase().includes(queryVal) ||
+                effServiceType.includes(queryVal) ||
+                (lead.budget_range || '').toLowerCase().includes(queryVal)
             );
         });
 
         if (filteredLeads.length === 0) {
             tbody.innerHTML = `
                 <tr>
-                    <td colspan="8" class="sa-empty-state">
+                    <td colspan="9" class="sa-empty-state">
                         <span class="material-icons-round">contact_mail</span>
                         <h3>No leads found</h3>
-                        <p>${queryVal || saLeadsState.status !== 'all' || saLeadsState.overdueOnly ? 'Try adjusting filters or search query' : 'No demo requests submitted yet'}</p>
+                        <p>${queryVal || saLeadsState.status !== 'all' || saLeadsState.source !== 'all' || saLeadsState.serviceType !== 'all' || saLeadsState.overdueOnly ? 'Try adjusting filters or search query' : 'No demo requests submitted yet'}</p>
                     </td>
                 </tr>
             `;
@@ -1549,12 +1555,22 @@ window.saAuth = auth;
             const waMessage = `Namaste ${lead.ownerName || 'ji'}! Main CTRL Shift Solutions se bol raha hoon. Aapne Pitthu ERP ka demo request kiya tha ${lead.schoolName || ''} ke liye. Kya aap abhi baat kar sakte hain?`;
             const waUrl = `https://wa.me/91${safePhone}?text=${encodeURIComponent(waMessage)}`;
 
+            const isServicesLead = effSource.toLowerCase() === 'services';
+            const sourceBadgeHtml = isServicesLead
+                ? '<span class="sa-services-badge">Services</span>'
+                : '<span class="sa-feature-pill">' + escapeHTML(effSource) + '</span>';
+            const serviceColHtml = (lead.service_type || lead.budget_range)
+                ? '<div style="font-weight:600;font-size:12px;">' + escapeHTML(lead.service_type || '—') + '</div>' +
+                  (lead.budget_range ? '<div style="font-size:11px;opacity:0.7;">' + escapeHTML(lead.budget_range) + '</div>' : '')
+                : '<span style="opacity:0.5;">—</span>';
+
             tr.innerHTML = `
                 <td>${escapeHTML(dateStr)}</td>
                 <td>
                     <strong>${escapeHTML(lead.schoolName || 'N/A')}</strong>
                     ${isTest ? ' <span class="sa-health-pill sa-health-test" style="font-size:10px;padding:1px 6px;">Test</span>' : ''}
-                    ${lead.city ? '<div style="font-size:11px;opacity:0.65;">' + escapeHTML(lead.city) + (lead.studentCount ? ' &bull; ' + escapeHTML(String(lead.studentCount)) + ' students' : '') + '</div>' : ''}
+                    ${lead.city && lead.city !== 'Not specified' ? '<div style="font-size:11px;opacity:0.65;">' + escapeHTML(lead.city) + (lead.studentCount ? ' &bull; ' + escapeHTML(String(lead.studentCount)) + ' students' : '') + '</div>' : ''}
+                    ${lead.email ? '<div style="font-size:11px;opacity:0.7;">' + escapeHTML(lead.email) + '</div>' : ''}
                 </td>
                 <td>
                     <div>${escapeHTML(lead.ownerName || 'N/A')}</div>
@@ -1563,7 +1579,8 @@ window.saAuth = auth;
                         <button type="button" class="sa-btn sa-btn-secondary sa-btn-xs sa-copy-btn" data-copy-text="${escapeAttr(lead.phone || '')}" style="padding:1px 6px;font-size:10.5px;">Copy</button>
                     </div>
                 </td>
-                <td><span class="sa-feature-pill">${escapeHTML(effSource)}</span> ${lead.ref_code ? ('<div>' + getPartnerBadgeHtml(lead.ref_code, true) + '</div>') : ''}</td>
+                <td>${sourceBadgeHtml} ${lead.ref_code ? ('<div>' + getPartnerBadgeHtml(lead.ref_code, true) + '</div>') : ''}</td>
+                <td>${serviceColHtml}</td>
                 <td>${isOverdue ? '<span class="sa-overdue-badge">' + escapeHTML(fDate) + ' (Overdue)</span>' : escapeHTML(fDate)}</td>
                 <td>${escapeHTML(lead.owner || '—')}</td>
                 <td>
@@ -1671,7 +1688,10 @@ window.saAuth = auth;
         }
 
         var effSource = lead.source || 'website';
+        var isServicesLead = effSource.toLowerCase() === 'services';
         var curStatus = (lead.status || 'new').toLowerCase();
+        var curServiceType = lead.service_type || '';
+        var curBudgetRange = lead.budget_range || '';
         var curLostCat = (lead.lost_reason && typeof lead.lost_reason === 'object') ? (lead.lost_reason.category || 'price') : (lead.lost_reason_category || '');
         var curLostTxt = (lead.lost_reason && typeof lead.lost_reason === 'object') ? (lead.lost_reason.detail || '') : (typeof lead.lost_reason === 'string' ? lead.lost_reason : '');
         var curSchools = (loadData().schools || []).filter(s => s && s.archived !== true);
@@ -1683,8 +1703,8 @@ window.saAuth = auth;
         body.innerHTML = `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);">
                 <div>
-                    <div style="font-size:13px;font-weight:700;">${escapeHTML(lead.ownerName || 'Contact')} &bull; <span class="sa-phone-selectable">${escapeHTML(lead.phone || '')}</span> ${getPartnerBadgeHtml(lead.ref_code, true)}</div>
-                    <div style="font-size:11.5px;opacity:0.7;">${escapeHTML(lead.city || '—')} &bull; Board: ${escapeHTML(lead.board || '—')} &bull; Students: ${escapeHTML(lead.studentCount || '—')} &bull; Setup: ${escapeHTML(lead.currentMethod || '—')}</div>
+                    <div style="font-size:13px;font-weight:700;">${escapeHTML(lead.ownerName || 'Contact')} &bull; <span class="sa-phone-selectable">${escapeHTML(lead.phone || '')}</span> ${isServicesLead ? '<span class="sa-services-badge" style="margin-left:4px;">Services</span>' : ''} ${getPartnerBadgeHtml(lead.ref_code, true)}</div>
+                    <div style="font-size:11.5px;opacity:0.75;">${isServicesLead ? ('Service: ' + escapeHTML(curServiceType || '—') + ' &bull; Budget: ' + escapeHTML(curBudgetRange || 'Not decided yet') + (lead.email ? (' &bull; Email: ' + escapeHTML(lead.email)) : '')) : (escapeHTML(lead.city || '—') + ' &bull; Board: ' + escapeHTML(lead.board || '—') + ' &bull; Students: ' + escapeHTML(lead.studentCount || '—') + ' &bull; Setup: ' + escapeHTML(lead.currentMethod || '—'))}</div>
                     <div style="font-size:11px;opacity:0.65;">Submitted: ${escapeHTML(dateStr)}${lead.message ? (' &bull; Note: ' + escapeHTML(lead.message)) : ''}</div>
                 </div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -1704,6 +1724,7 @@ window.saAuth = auth;
                 <div class="sa-crm-field"><label>Demo Date (demo_at)</label><input type="date" id="sa-crm-demo-at" value="${escapeAttr(lead.demo_at || '')}"></div>
                 <div class="sa-crm-field"><label>Owner</label><input type="text" id="sa-crm-owner" value="${escapeAttr(lead.owner || '')}" placeholder="Assignee name"></div>
                 <div class="sa-crm-field"><label>Source</label><select id="sa-crm-source">
+                    <option value="services" ${effSource === 'services' ? 'selected' : ''}>Services</option>
                     <option value="website" ${effSource === 'website' ? 'selected' : ''}>Website</option>
                     <option value="referral" ${effSource === 'referral' ? 'selected' : ''}>Referral</option>
                     <option value="partner" ${effSource === 'partner' ? 'selected' : ''}>Partner</option>
@@ -1711,6 +1732,9 @@ window.saAuth = auth;
                     <option value="phone" ${effSource === 'phone' ? 'selected' : ''}>Phone</option>
                     <option value="other" ${effSource === 'other' ? 'selected' : ''}>Other</option>
                 </select></div>
+                <div class="sa-crm-field"><label>Service Type</label><input type="text" id="sa-crm-service-type" value="${escapeAttr(curServiceType)}" placeholder="e.g. Custom Software"></div>
+                <div class="sa-crm-field"><label>Budget Range</label><input type="text" id="sa-crm-budget-range" value="${escapeAttr(curBudgetRange)}" placeholder="e.g. ₹15,000 – ₹35,000"></div>
+                <div class="sa-crm-field"><label>Email</label><input type="email" id="sa-crm-email" value="${escapeAttr(lead.email || '')}" placeholder="Optional contact email"></div>
                 <div class="sa-crm-field"><label>Linked School (when converted)</label><select id="sa-crm-linked-school">${schoolOptionsHtml}</select></div>
                 <div class="sa-crm-field"><label>Lost Reason Category</label><select id="sa-crm-lost-cat">
                     <option value="" ${!curLostCat ? 'selected' : ''}>— None —</option>
@@ -1742,12 +1766,18 @@ window.saAuth = auth;
             var lostTxt = document.getElementById('sa-crm-lost-text').value.trim();
             var refInputEl = document.getElementById('sa-crm-ref-code');
             var cleanRefCode = refInputEl ? refInputEl.value.trim().toUpperCase() : '';
+            var stElSvc = document.getElementById('sa-crm-service-type');
+            var stElBud = document.getElementById('sa-crm-budget-range');
+            var stElEm = document.getElementById('sa-crm-email');
             var patch = {
                 status: st,
                 next_followup_date: document.getElementById('sa-crm-followup').value || '',
                 demo_at: document.getElementById('sa-crm-demo-at').value || '',
                 owner: document.getElementById('sa-crm-owner').value.trim(),
                 source: document.getElementById('sa-crm-source').value,
+                service_type: stElSvc ? stElSvc.value.trim() : '',
+                budget_range: stElBud ? stElBud.value.trim() : '',
+                email: stElEm ? stElEm.value.trim() : '',
                 linked_school_id: document.getElementById('sa-crm-linked-school').value || '',
                 ref_code: cleanRefCode || null
             };
@@ -5445,10 +5475,12 @@ window.saAuth = auth;
         // Leads filter listeners
         var lStatusEl = document.getElementById('sa-leads-filter-status');
         var lSourceEl = document.getElementById('sa-leads-filter-source');
+        var lServiceTypeEl = document.getElementById('sa-leads-filter-service-type');
         var lOverdueEl = document.getElementById('sa-leads-filter-overdue');
         var lShowTestEl = document.getElementById('sa-leads-show-test');
         if (lStatusEl) lStatusEl.addEventListener('change', function () { saLeadsState.status = this.value; renderLeadsTab(); });
         if (lSourceEl) lSourceEl.addEventListener('change', function () { saLeadsState.source = this.value; renderLeadsTab(); });
+        if (lServiceTypeEl) lServiceTypeEl.addEventListener('change', function () { saLeadsState.serviceType = this.value; renderLeadsTab(); });
         if (lOverdueEl) lOverdueEl.addEventListener('change', function () { saLeadsState.overdueOnly = !!this.checked; renderLeadsTab(); });
         if (lShowTestEl) lShowTestEl.addEventListener('change', function () {
             saLeadsState.showTest = !!this.checked;

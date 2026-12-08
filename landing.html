@@ -282,7 +282,7 @@ h3{font-size:1.15rem;letter-spacing:-.015em;font-weight:700}
 .brand b{display:block;font-size:1.14rem;font-weight:800;letter-spacing:-.03em;line-height:1.1;white-space:nowrap}
 .brand small{display:block;font-size:.7rem;color:var(--muted);font-weight:500;letter-spacing:.01em;white-space:nowrap}
 .links{display:flex;gap:2px;list-style:none}
-.links a{position:relative;display:block;padding:7px 9px;border-radius:99px;text-decoration:none;font-size:.86rem;font-weight:600;color:var(--ink2);white-space:nowrap;transition:color .2s,background .2s}
+.links a{position:relative;display:block;padding:7px 8px;border-radius:99px;text-decoration:none;font-size:.84rem;font-weight:600;color:var(--ink2);white-space:nowrap;transition:color .2s,background .2s}
 .links a:hover,.links a.act{color:var(--blue-d);background:var(--sky)}
 .nav-r{display:flex;align-items:center;gap:8px;flex-shrink:0}
 .nav-r .btn{padding:9px 14px;font-size:.86rem}
@@ -737,6 +737,19 @@ body.menu-open{overflow:hidden}
 /* sticky bar */
 .sticky-bar{display:none}
 
+/* home services showcase */
+.svc-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.svc-card{background:#fff;border:1px solid var(--line);border-radius:20px;padding:26px 24px;display:flex;flex-direction:column;gap:12px;box-shadow:var(--sh1);transition:transform .35s var(--ease),box-shadow .35s,border-color .35s}
+.svc-card:hover{transform:translateY(-6px);box-shadow:var(--sh2);border-color:#BBD3FB}
+.svc-ico{width:44px;height:44px;border-radius:12px;background:var(--sky);color:var(--blue-d);display:grid;place-items:center;flex:none}
+.svc-ico .ico{width:22px;height:22px}
+.svc-card h3{font-size:1.14rem}
+.svc-desc{font-size:.93rem;color:var(--ink2);line-height:1.55}
+.svc-list{list-style:none;display:grid;gap:8px;margin-top:4px;padding-top:12px;border-top:1px solid var(--line);font-size:.86rem;color:var(--ink2)}
+.svc-list li{display:flex;align-items:flex-start;gap:8px}
+.svc-list .ico{color:var(--blue);stroke-width:2.6;margin-top:.22em;width:.95em;height:.95em;flex:none}
+.svc-cta{display:flex;justify-content:center;gap:12px;flex-wrap:wrap;margin-top:32px}
+
 /* responsive */
 @media(max-width:1140px){
   .links,.tel{display:none}
@@ -751,6 +764,7 @@ body.menu-open{overflow:hidden}
   .tab .td{display:none}.tab .tt b{font-size:.84rem}
   .tcap{display:block;margin-top:16px;color:var(--ink2);font-size:.96rem;text-align:center}
   .bento{grid-template-columns:repeat(2,1fr)}.card,.card.w3{grid-column:span 1}
+  .svc-grid{grid-template-columns:1fr;max-width:540px;margin-inline:auto}
   .plans{grid-template-columns:1fr;max-width:520px;margin-inline:auto}
   .float{position:static;transform:none;animation:none;width:auto}
   .floats{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px;align-items:start}
@@ -845,6 +859,7 @@ body.menu-open{overflow:hidden}
       <li><a href="#faq">FAQ</a></li>
       <li><a href="about.html">About</a></li>
       <li><a href="case-study.html">Case Study</a></li>
+      <li><a href="services.html">Services</a></li>
     </ul>
     <div class="nav-r">
       <span class="tel"><svg class="ico"><use href="#i-phone"/></svg>+91 91555 15505</span>
@@ -869,6 +884,7 @@ body.menu-open{overflow:hidden}
       <li><a href="#faq" class="drawer-link">FAQ</a></li>
       <li><a href="about.html" class="drawer-link">About</a></li>
       <li><a href="case-study.html" class="drawer-link">Case Study</a></li>
+      <li><a href="services.html" class="drawer-link">Services</a></li>
     </ul>
     <div class="drawer-actions">
       <a class="btn btn-p btn-lg btn-block drawer-action-btn" href="register.html">Register Your School <svg class="ico go"><use href="#i-go"/></svg></a>
@@ -1174,6 +1190,51 @@ body.menu-open{overflow:hidden}
   </div>
 </section>
 
+<section class="sec" id="services">
+  <div class="wrap">
+    <div class="hd c rv">
+      <span class="eyebrow"><i></i>Ctrl Shift Solutions</span>
+      <h2>Beyond school ERP — <span class="grad">Services by Ctrl Shift Solutions</span></h2>
+      <p class="lead">Need custom software, a school or business website, or an internal web tool alongside or outside Pitthu? Our team builds it directly for you.</p>
+    </div>
+    <div class="svc-grid">
+      <article class="svc-card rv">
+        <div class="svc-ico"><svg class="ico"><use href="#i-gear"/></svg></div>
+        <h3>Custom Software</h3>
+        <p class="svc-desc">Software built around your exact business process.</p>
+        <ul class="svc-list">
+          <li><svg class="ico"><use href="#i-check"/></svg>Workflows shaped around your team, not templates</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Custom ledgers, approvals &amp; operational tracking</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Direct support from the engineers who build it</li>
+        </ul>
+      </article>
+      <article class="svc-card rv" style="--d:1">
+        <div class="svc-ico"><svg class="ico"><use href="#i-globe"/></svg></div>
+        <h3>Website Development</h3>
+        <p class="svc-desc">Fast, mobile-friendly websites for schools and businesses.</p>
+        <ul class="svc-list">
+          <li><svg class="ico"><use href="#i-check"/></svg>Clean mobile-first design on your own domain</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Admissions &amp; enquiry forms wired to WhatsApp/email</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>SEO-structured pages built for fast loading</li>
+        </ul>
+      </article>
+      <article class="svc-card rv" style="--d:2">
+        <div class="svc-ico"><svg class="ico"><use href="#i-grid"/></svg></div>
+        <h3>Software Development</h3>
+        <p class="svc-desc">Web apps, billing tools and internal dashboards.</p>
+        <ul class="svc-list">
+          <li><svg class="ico"><use href="#i-check"/></svg>Web apps, portals &amp; admin consoles tailored to staff</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Replace scattered registers and spreadsheets cleanly</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Cloud database backups &amp; role-based access</li>
+        </ul>
+      </article>
+    </div>
+    <div class="svc-cta rv">
+      <a class="btn btn-p btn-lg" href="services.html">Explore services <svg class="ico go"><use href="#i-go"/></svg></a>
+    </div>
+  </div>
+</section>
+
 <footer class="foot">
   <div class="wrap">
     <div class="foot-g">
@@ -1187,6 +1248,7 @@ body.menu-open{overflow:hidden}
         <li><a href="#faq">FAQ</a></li>
         <li><a href="about.html">About</a></li>
         <li><a href="case-study.html">Case Study</a></li>
+        <li><a href="services.html">Services</a></li>
         <li><a href="privacy.html">Privacy</a></li>
         <li><a href="terms.html">Terms</a></li>
         <li><a href="register.html" style="color:var(--blue);font-weight:700;">Register School</a></li>

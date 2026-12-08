@@ -47,6 +47,11 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Request body is empty' });
   }
 
+  const escMd = (v) => String(v == null ? '' : v)
+    .replace(/<[^>]*>/g, '')
+    .replace(/[*_`[\]]/g, '')
+    .trim();
+
   const rawRef = typeof body.refCode === 'string' ? body.refCode : '';
   const cleanRefCode = rawRef
     .replace(/<[^>]*>/g, '')
@@ -55,17 +60,33 @@ export default async function handler(req, res) {
     .replace(/[^A-Z0-9_-]/g, '')
     .slice(0, 24);
 
-  const message = `🔔 *NEW LEAD — Pitthu*
+  const isServices = body.source === 'services';
+  const serviceType = escMd(body.service_type || body.serviceType || 'Custom Software');
+  const budgetRange = escMd(body.budget_range || body.budgetRange || 'Not decided yet');
+  const cleanEmail = escMd(body.email || '');
 
-🏫 School: ${body.schoolName || 'N/A'}
-👤 Name: ${body.ownerName || 'N/A'}
-📞 Phone: ${body.phone || 'N/A'}
-🏙️ City: ${body.city || 'N/A'}
-📋 Board: ${body.board || 'N/A'}
-👥 Students: ${body.studentCount || 'N/A'}
-🕐 Best Time: ${body.bestTimeToCall || 'N/A'}
-📱 Current: ${body.currentMethod || 'N/A'}
-💬 Message: ${body.message || 'None'}${cleanRefCode ? `\n🤝 Partner Ref: ${cleanRefCode}` : ''}
+  const message = isServices
+    ? `🛠️ *Services enquiry: ${serviceType}*
+
+🏢 Business/School: ${escMd(body.schoolName) || 'N/A'}
+👤 Name: ${escMd(body.ownerName) || 'N/A'}
+📞 Phone: ${escMd(body.phone) || 'N/A'}${cleanEmail ? `\n✉️ Email: ${cleanEmail}` : ''}
+💼 Service: ${serviceType}
+💰 Budget: ${budgetRange}
+💬 Message: ${escMd(body.message) || 'None'}${cleanRefCode ? `\n🤝 Partner Ref: ${cleanRefCode}` : ''}
+
+⚡ Ctrl Shift Solutions — Services Quote Request`
+    : `🔔 *NEW LEAD — Pitthu*
+
+🏫 School: ${escMd(body.schoolName) || 'N/A'}
+👤 Name: ${escMd(body.ownerName) || 'N/A'}
+📞 Phone: ${escMd(body.phone) || 'N/A'}
+🏙️ City: ${escMd(body.city) || 'N/A'}
+📋 Board: ${escMd(body.board) || 'N/A'}
+👥 Students: ${escMd(body.studentCount) || 'N/A'}
+🕐 Best Time: ${escMd(body.bestTimeToCall) || 'N/A'}
+📱 Current: ${escMd(body.currentMethod) || 'N/A'}
+💬 Message: ${escMd(body.message) || 'None'}${cleanRefCode ? `\n🤝 Partner Ref: ${cleanRefCode}` : ''}
 
 ⚡ Respond within 2 hours!`;
 

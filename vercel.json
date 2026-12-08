@@ -168,6 +168,16 @@
       "continue": false
     },
     {
+      "src": "/services\\.html",
+      "dest": "/services.html",
+      "continue": false
+    },
+    {
+      "src": "/services",
+      "dest": "/services.html",
+      "continue": false
+    },
+    {
       "src": "/404\\.html",
       "dest": "/404.html",
       "continue": false

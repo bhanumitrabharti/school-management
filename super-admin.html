@@ -139,6 +139,8 @@
     .sa-expand-section h4 { font-size: 11px; font-weight: 700; color: rgba(255, 255, 255, 0.5); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 10px; }
     .sa-feature-pills { display: flex; flex-wrap: wrap; gap: 6px; }
     .sa-feature-pill { display: inline-block; padding: 4px 12px; border-radius: 20px; font-size: 11px; font-weight: 600; background: rgba(37, 99, 235, 0.12); color: #60a5fa; border: 1px solid rgba(37, 99, 235, 0.2); }
+    .sa-services-badge { display: inline-block; padding: 4px 10px; border-radius: 20px; font-size: 11px; font-weight: 700; background: rgba(14, 159, 110, 0.16); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); }
+    .sa-light-theme .sa-services-badge { background: rgba(14, 159, 110, 0.12); color: #047857; border-color: rgba(14, 159, 110, 0.35); }
     .sa-expand-stat { display: flex; align-items: center; gap: 8px; font-size: 12px; color: rgba(255,255,255,0.6); padding: 4px 0; }
     .sa-expand-stat .material-icons-round { font-size: 16px; color: rgba(255,255,255,0.3); }
     .sa-expand-stat strong { color: #e2e8f0; }
@@ -1730,12 +1732,20 @@
               </select>
               <select id="sa-leads-filter-source" class="sa-toggle-chip" style="padding:6px 10px;">
                 <option value="all">All Sources</option>
+                <option value="services">Services</option>
                 <option value="website">Website</option>
                 <option value="referral">Referral</option>
                 <option value="partner">Partner</option>
                 <option value="walk-in">Walk-in</option>
                 <option value="phone">Phone</option>
                 <option value="other">Other</option>
+              </select>
+              <select id="sa-leads-filter-service-type" class="sa-toggle-chip" style="padding:6px 10px;">
+                <option value="all">All Service Types</option>
+                <option value="custom software">Custom Software</option>
+                <option value="website development">Website Development</option>
+                <option value="software development">Software Development</option>
+                <option value="mobile app / other">Mobile App / Other</option>
               </select>
               <label class="sa-toggle-chip">
                 <input type="checkbox" id="sa-leads-filter-overdue">
@@ -1761,6 +1771,7 @@
                     <th>School Name</th>
                     <th>Contact &amp; Phone</th>
                     <th>Source</th>
+                    <th>Service / Budget</th>
                     <th>Next Follow-up</th>
                     <th>Owner</th>
                     <th>Status</th>
@@ -1769,7 +1780,7 @@
                 </thead>
                 <tbody id="sa-leads-tbody">
                   <tr>
-                    <td colspan="8" class="sa-empty-state">
+                    <td colspan="9" class="sa-empty-state">
                       <span class="material-icons-round">sync</span>
                       <h3>Loading leads...</h3>
                     </td>

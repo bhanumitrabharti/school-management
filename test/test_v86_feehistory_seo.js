@@ -717,7 +717,7 @@ async function runAllTests() {
     assert.ok(registerHtml.includes('<link rel="canonical" href="https://www.ctrlshifts.in/register.html">'), 'register.html canonical must be www');
   });
 
-  await recordTest('SEO-09', 'sitemap.xml has required URLs with canonical www and lastmod 2026-12-02', async () => {
+  await recordTest('SEO-09', 'sitemap.xml has required URLs with canonical www and valid lastmod dates', async () => {
     const sitemap = fs.readFileSync(path.join(ROOT_DIR, 'sitemap.xml'), 'utf8');
     const requiredUrls = [
       'https://www.ctrlshifts.in/',
@@ -725,15 +725,16 @@ async function runAllTests() {
       'https://www.ctrlshifts.in/case-study.html',
       'https://www.ctrlshifts.in/register.html',
       'https://www.ctrlshifts.in/privacy.html',
-      'https://www.ctrlshifts.in/terms.html'
+      'https://www.ctrlshifts.in/terms.html',
+      'https://www.ctrlshifts.in/services.html'
     ];
     requiredUrls.forEach(u => {
       assert.ok(sitemap.includes(`<loc>${u}</loc>`), `sitemap must include ${u}`);
     });
     const lastmods = sitemap.match(/<lastmod>([^<]+)<\/lastmod>/g) || [];
-    assert.strictEqual(lastmods.length, 6, 'All 6 entries must have a lastmod tag');
+    assert.strictEqual(lastmods.length, 7, 'All 7 entries must have a lastmod tag');
     lastmods.forEach(lm => {
-      assert.ok(lm.includes('2026-12-02'), 'lastmod must be 2026-12-02');
+      assert.ok(/<lastmod>2026-12-(02|08)<\/lastmod>/.test(lm), `Unexpected lastmod date: ${lm}`);
     });
   });
 
