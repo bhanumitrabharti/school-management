@@ -7,7 +7,7 @@
  * Writes strictly via Admin SDK to `client_errors` (with 30-day TTL field).
  */
 
-const { getFirebaseAdmin, getDb } = require('./_lib/firebase-admin');
+const { getFirebaseAdmin, getDb } = require('./firebase-admin');
 
 const ALLOWED_ROLES = new Set(['admin', 'teacher', 'parent', 'superadmin', 'unknown']);
 const TTL_MS = 30 * 24 * 60 * 60 * 1000;

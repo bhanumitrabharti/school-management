@@ -16,6 +16,7 @@
 
 const admin = require('firebase-admin');
 const bcrypt = require('bcryptjs');
+const handleClientLog = require('./_lib/client-log');
 
 function getAdmin() {
   if (!admin.apps.length) {
@@ -79,6 +80,10 @@ function getClientIp(req) {
 
 module.exports = async function handler(req, res) {
   ensureResponseHelpers(res);
+  const reqUrl = String(req.url || '');
+  if ((req.query && req.query.action === 'client-log') || reqUrl.includes('action=client-log') || reqUrl.startsWith('/api/client-log')) {
+    return handleClientLog(req, res);
+  }
   applyCors(req, res);
 
   if (req.method === 'OPTIONS') {

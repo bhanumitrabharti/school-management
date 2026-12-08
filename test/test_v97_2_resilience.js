@@ -72,7 +72,7 @@ function startServer() {
   app.use(express.json());
   app.use(express.static(ROOT));
   app.all('/api/verify-school-access', require('../api/verify-school-access.js'));
-  app.all('/api/client-log', require('../api/client-log.js'));
+  app.all('/api/client-log', require('../api/verify-school-access.js'));
   app.all('/api/sa-pulse', require('../api/sa-pulse.js'));
   app.all('/api/registration-admin', require('../api/registration-admin.js'));
   app.all('/api/referral-manager', require('../api/referral-manager.js'));
