@@ -42,6 +42,7 @@ const ALLOWED_ERROR_CODES = new Set([
   'internal',
   'unknown',
   'abort_15s',
+  'abort_30s',
   'fetch_error',
   'fallback_failed',
   '45s_no_usable_snapshot',

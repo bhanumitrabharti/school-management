@@ -241,7 +241,7 @@ async function seedEmulatorData() {
     await ctx.firestore().collection('client_errors').doc('seed_err_1').set({
       schoolId: TENANT_ID,
       role: 'admin',
-      appVersion: 'v97.3',
+      appVersion: 'v98.1',
       stage: 'login_verify',
       errorCode: 'http_500',
       userAgentFamily: 'Chrome/Windows',
@@ -337,12 +337,26 @@ async function seedEmulatorData() {
       body: JSON.stringify({
         schoolId: TENANT_ID,
         role: 'admin',
-        appVersion: 'v97.3',
+        appVersion: 'v98.1',
         stage: 'login_verify',
         errorCode: 'http_500'
       })
     });
     assert.strictEqual(okResp.status, 200);
+
+    // Verify legacy abort_15s stays allowlisted for old cached clients
+    const legacyAbortResp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.78' },
+      body: JSON.stringify({
+        schoolId: TENANT_ID,
+        role: 'admin',
+        appVersion: 'v97.3',
+        stage: 'verify_timeout',
+        errorCode: 'abort_15s'
+      })
+    });
+    assert.strictEqual(legacyAbortResp.status, 200, 'Legacy abort_15s errorCode must remain allowlisted');
     const json = await okResp.json();
     assert.strictEqual(json.success, true);
 
@@ -363,14 +377,14 @@ async function seedEmulatorData() {
       const r = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': testIp },
-        body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v97.3', stage: 'login_verify', errorCode: 'http_500' })
+        body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v98.1', stage: 'login_verify', errorCode: 'http_500' })
       });
       assert.strictEqual(r.status, 200, `Request ${k}/20 from same IP should succeed`);
     }
     const r21 = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': testIp },
-      body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v97.3', stage: 'login_verify', errorCode: 'http_500' })
+      body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v98.1', stage: 'login_verify', errorCode: 'http_500' })
     });
     assert.strictEqual(r21.status, 429, '21st request within 15m from same IP must return 429');
 
@@ -384,7 +398,7 @@ async function seedEmulatorData() {
     const rCap = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.99' },
-      body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v97.3', stage: 'login_verify', errorCode: 'http_500' })
+      body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v98.1', stage: 'login_verify', errorCode: 'http_500' })
     });
     assert.strictEqual(rCap.status, 429, 'Global 500/day cap must return 429');
 
@@ -400,13 +414,13 @@ async function seedEmulatorData() {
   const browser = await chromium.launch({ headless: true });
 
   try {
-    await test('2.1: Stale-client guard detects v96 != v97.3, preserves non-Pitthu caches, reloads once with no spurious SW banner', async () => {
+    await test('2.1: Stale-client guard detects v96 != v98.1, preserves non-Pitthu caches, reloads once with no spurious SW banner', async () => {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const page = await ctx.newPage();
 
-      // Inject old APP_VERSION only on the very first load (when sessionStorage sw_reloaded_v97.3 is empty)
+      // Inject old APP_VERSION only on the very first load (when sessionStorage sw_reloaded_v98.1 is empty)
       await page.addInitScript(() => {
-        if (!sessionStorage.getItem('sw_reloaded_v97.3')) {
+        if (!sessionStorage.getItem('sw_reloaded_v98.1')) {
           window.APP_VERSION = 'v96';
         }
       });
@@ -417,7 +431,7 @@ async function seedEmulatorData() {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify({ version: 'v97.3', buildTime: '2026-12-08T02:40:00.000Z' })
+          body: JSON.stringify({ version: 'v98.1', buildTime: '2026-12-08T17:00:00.000Z' })
         });
       });
 
@@ -434,7 +448,7 @@ async function seedEmulatorData() {
         await c1.put('/fake-old.js', new Response('old'));
         const c2 = await caches.open('unrelated-analytics-v1');
         await c2.put('/other.json', new Response('keep'));
-        sessionStorage.removeItem('sw_reloaded_v97.3');
+        sessionStorage.removeItem('sw_reloaded_v98.1');
       });
 
       let navigationCount = 0;
@@ -447,10 +461,10 @@ async function seedEmulatorData() {
         timeout: 30000
       });
 
-      // Wait until the single reload finishes and settles onto v97.3
+      // Wait until the single reload finishes and settles onto v98.1
       await page.waitForFunction(() => (
-        sessionStorage.getItem('sw_reloaded_v97.3') === 'true' &&
-        window.APP_VERSION === 'v97.3' &&
+        sessionStorage.getItem('sw_reloaded_v98.1') === 'true' &&
+        window.APP_VERSION === 'v98.1' &&
         document.readyState === 'complete'
       ), null, { timeout: 20000 });
       await page.waitForTimeout(1000);
@@ -458,7 +472,7 @@ async function seedEmulatorData() {
       const state = await page.evaluate(async () => {
         const cacheNames = await caches.keys();
         return {
-          reloadedFlag: sessionStorage.getItem('sw_reloaded_v97.3'),
+          reloadedFlag: sessionStorage.getItem('sw_reloaded_v98.1'),
           cacheNames,
           appVersion: window.APP_VERSION,
           hasRefreshBanner: !!document.getElementById('sw-refresh-banner')
@@ -468,7 +482,7 @@ async function seedEmulatorData() {
       assert.strictEqual(state.reloadedFlag, 'true', 'Loop-guard sessionStorage key must be set');
       assert.ok(!state.cacheNames.includes('erp-cache-v40'), 'Stale Pitthu cache erp-cache-v40 must be deleted');
       assert.ok(state.cacheNames.includes('unrelated-analytics-v1'), 'Non-Pitthu cache must be preserved');
-      assert.strictEqual(state.appVersion, 'v97.3', 'After reload, latest v97.3 must be active');
+      assert.strictEqual(state.appVersion, 'v98.1', 'After reload, latest v98.1 must be active');
       assert.strictEqual(state.hasRefreshBanner, false, 'First SW claim must NOT show spurious refresh banner');
       assert.ok(navigationCount <= 3, `Expected single reload without infinite loop (navigations=${navigationCount})`);
       assert.ok(beaconPayloads.some(p => p.stage === 'stale_client'), 'Expected stale_client beacon');
@@ -613,7 +627,7 @@ async function seedEmulatorData() {
       await ctx.close();
     });
 
-    await test('2.4: Slow /api/verify-school-access (>15s timeout via AbortController) restores button & shows retry guidance', async () => {
+    await test('2.4: Slow /api/verify-school-access (>30s timeout via AbortController) restores button & shows retry guidance', async () => {
       const ctx = await browser.newContext({
         viewport: { width: 1280, height: 800 },
         serviceWorkers: 'block'
@@ -651,9 +665,9 @@ async function seedEmulatorData() {
       await page.waitForTimeout(400);
       const timeoutSnap = await db.collection('client_errors')
         .where('stage', '==', 'verify_timeout')
-        .where('errorCode', '==', 'abort_15s')
+        .where('errorCode', '==', 'abort_30s')
         .get();
-      assert.ok(timeoutSnap.size >= 1, 'Expected verify_timeout abort_15s beacon in client_errors');
+      assert.ok(timeoutSnap.size >= 1, 'Expected verify_timeout abort_30s beacon in client_errors');
 
       await page.unrouteAll({ behavior: 'ignoreErrors' });
       await ctx.close();
@@ -695,7 +709,7 @@ async function seedEmulatorData() {
       const tableText = await page.locator('#sa-client-errors-tbody').innerText();
       assert.ok(tableText.includes('tenant_retry_fail') || tableText.includes('tenant_listener'), 'Table must show tenant retry/listener stage');
       assert.ok(tableText.includes('permission-denied'), 'Table must show permission-denied code');
-      assert.ok(tableText.includes('verify_timeout') || tableText.includes('abort_15s'), 'Table must show verify_timeout code');
+      assert.ok(tableText.includes('verify_timeout') || tableText.includes('abort_30s') || tableText.includes('abort_15s'), 'Table must show verify_timeout code');
       assert.ok(!tableText.includes('rahul@oxford.edu'), 'Table must not contain raw emails');
 
       await page.locator('#sa-client-errors-card').scrollIntoViewIfNeeded();

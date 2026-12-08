@@ -55,7 +55,7 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v97.3';
+window.APP_VERSION = window.APP_VERSION || 'v98.1';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
@@ -374,7 +374,7 @@ window.SchoolApp = {
       var payload = {
         schoolId: String(sid).slice(0, 64),
         role: String(role).slice(0, 16),
-        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v97.3').slice(0, 24),
+        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v98.1').slice(0, 24),
         stage: String(stage || 'unknown').slice(0, 40),
         errorCode: String(errorCode || 'unknown').slice(0, 80),
         userAgentFamily: this.getUserAgentFamily()
@@ -5394,7 +5394,7 @@ window.SchoolApp = {
     const verifyCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const verifyTimeoutMs = (typeof window !== 'undefined' && typeof window.__VERIFY_TIMEOUT_MS__ === 'number')
       ? window.__VERIFY_TIMEOUT_MS__
-      : 15000;
+      : 30000;
     const verifyTimer = verifyCtrl ? setTimeout(() => verifyCtrl.abort(), verifyTimeoutMs) : null;
     try {
       const resp = await fetch('/api/verify-school-access', {
@@ -5427,7 +5427,7 @@ window.SchoolApp = {
       this.hideLoader();
       this.enableLoginButton();
       if (fetchErr && fetchErr.name === 'AbortError') {
-        this.logClientError('verify_timeout', 'abort_15s', { schoolId: targetSchoolId, role: role });
+        this.logClientError('verify_timeout', 'abort_30s', { schoolId: targetSchoolId, role: role });
         var timeoutErr = new Error('Verification timed out on a slow connection. Please retry Sign In.');
         timeoutErr.isTimeout = true;
         timeoutErr.rawError = timeoutErr.message;

@@ -354,6 +354,7 @@ async function seedEmulatorData() {
       assert.ok(res.portfolioLinks.includes('https://shishuvikash.ctrlshifts.in/'), 'Missing Shishu Vikash Mandir link');
       assert.ok(res.portfolioLinks.some(u => u.startsWith('https://www.ctrlshifts.in')), 'Missing Pitthu link');
       assert.ok(res.portfolioLinks.includes('https://play.google.com/store/apps/details?id=com.chalsaath.app'), 'Missing ChalSaath Play Store link');
+      assert.ok(res.portfolioLinks.includes('https://chalsaath.in/'), 'Missing ChalSaath Visit website link');
       assert.ok(res.hasContactEmail && res.hasContactPhone && res.hasSupportAfterLaunch, 'Missing contact or process text');
       for (const img of res.imgs) {
         assert.ok(img.complete && img.w > 0, `Broken image on services.html: ${JSON.stringify(img)}`);

@@ -4,6 +4,9 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
   console.error('\n❌ FATAL: Refusing to run test/test_v95_pulse.js without FIRESTORE_EMULATOR_HOST!');
   process.exit(1);
 }
+if (!process.env.FIREBASE_AUTH_EMULATOR_HOST) {
+  process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
+}
 
 const { initializeTestEnvironment, assertFails, assertSucceeds } = require('@firebase/rules-unit-testing');
 const firebase = require('firebase/compat/app');
@@ -67,6 +70,7 @@ async function startServer() {
   app.use(express.json());
   app.use(express.static(ROOT));
   app.post('/api/verify-school-access', require('../api/verify-school-access.js'));
+  app.all('/api/client-log', require('../api/verify-school-access.js'));
   app.all('/api/sa-pulse', require('../api/sa-pulse.js'));
   app.all('/api/parents', require('../api/parents.js'));
   return new Promise((resolve) => {
@@ -643,7 +647,7 @@ async function seedBrowserSchool() {
     page.on('dialog', d => d.accept());
 
     // Group 2: Impersonation must NEVER write usage_daily even with debug flag enabled
-    await page.goto(`http://localhost:${TEST_PORT}/index.html?test_subdomain=v95-test&emulator_port=8085`, { waitUntil: 'load', timeout: 30000 });
+    await page.goto(`http://localhost:${TEST_PORT}/index.html?test_subdomain=v95-test&emulator_port=8085&auth_emulator_port=9099`, { waitUntil: 'load', timeout: 30000 });
     await page.waitForFunction(() => !!(window.SchoolApp && window.firestore && window.db), { timeout: 15000 });
 
     await page.evaluate(async (sid) => {
@@ -699,7 +703,7 @@ async function seedBrowserSchool() {
     await test('3.2: Real admin login writes usage_daily/{todayIst} with logins_admin == 1 when debug enabled', async () => {
       const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
       const p2 = await ctx2.newPage();
-      await p2.goto(`http://localhost:${TEST_PORT}/index.html?test_subdomain=v95-test&emulator_port=8085`, { waitUntil: 'load', timeout: 30000 });
+      await p2.goto(`http://localhost:${TEST_PORT}/index.html?test_subdomain=v95-test&emulator_port=8085&auth_emulator_port=9099`, { waitUntil: 'load', timeout: 30000 });
       await p2.waitForFunction(() => {
         const btn = document.getElementById('login-submit-btn');
         return btn && !btn.disabled && window.SchoolApp;
