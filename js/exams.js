@@ -4172,7 +4172,7 @@ ExamCalculationEngine.getStudentAttendancePercentage = getStudentAttendancePerce
 
         if (window.firestore && window.firestore.updateDoc && currentSchoolId) {
           try {
-            var tenantRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId);
+            var tenantRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId);
             var updatePayload = {};
             updatePayload['examTerms.' + tId + '.showResultsToParents'] = checked;
             await window.firestore.updateDoc(tenantRef, updatePayload);

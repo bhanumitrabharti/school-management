@@ -86,7 +86,7 @@
     var currentSchoolId = SchoolApp.store && SchoolApp.store.currentSchoolId;
     if (window.firestore && window.firestore.updateDoc && currentSchoolId) {
       try {
-        var tenantRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId);
+        var tenantRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId);
         await window.firestore.updateDoc(tenantRef, {
           'settings.logoStorageUrl': '',
           'settings.logoUrl': '',
@@ -95,7 +95,7 @@
           'settings.schoolInfo.logoUrl': '',
           'settings.schoolInfo.schoolLogo': ''
         });
-        var schoolDocRef = window.firestore.doc(window.db, 'schools', currentSchoolId);
+        var schoolDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'schools', currentSchoolId);
         await window.firestore.updateDoc(schoolDocRef, {
           logo_url: ''
         });
@@ -144,7 +144,7 @@
 
           if (window.firestore && window.firestore.updateDoc && currentSchoolId) {
             try {
-              var tenantRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId);
+              var tenantRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId);
               await window.firestore.updateDoc(tenantRef, {
                 'settings.logoStorageUrl': downloadUrl,
                 'settings.logoUrl': downloadUrl,
@@ -251,7 +251,7 @@
     var currentSchoolId = SchoolApp.store && SchoolApp.store.currentSchoolId;
     if (window.firestore && window.firestore.updateDoc && currentSchoolId) {
       try {
-        var tenantRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId);
+        var tenantRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId);
         await window.firestore.updateDoc(tenantRef, {
           'settings.principalSignatureStorageUrl': '',
           'settings.principalSignatureUrl': '',
@@ -299,7 +299,7 @@
 
           if (window.firestore && window.firestore.updateDoc && currentSchoolId) {
             try {
-              var tenantRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId);
+              var tenantRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId);
               await window.firestore.updateDoc(tenantRef, {
                 'settings.principalSignatureStorageUrl': downloadUrl,
                 'settings.principalSignatureUrl': downloadUrl,
@@ -1829,7 +1829,7 @@
 
     showSyncProgressModal('Syncing Teacher Visibility', 'Updating shared documents for ' + fieldDef.label + '...');
     try {
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
       var fs = window.firestore;
 
       // Read existing private profile docs
@@ -5739,9 +5739,9 @@
               };
 
               if (typeof window.firestore.writeBatch === 'function') {
-                var batch = window.firestore.writeBatch(window.db);
-                var tenantRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId);
-                var portalConfigRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'portal', 'config');
+                var batch = window.firestore.writeBatch((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db));
+                var tenantRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId);
+                var portalConfigRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'portal', 'config');
                 batch.update(tenantRef, {
                   'settings.parentPortal': portalCfg
                 });
@@ -5749,11 +5749,11 @@
                 await batch.commit();
                 console.log('[ParentPortalSettings] Batch write to settings.parentPortal and portal/config succeeded for ' + currentSchoolId);
               } else if (typeof window.firestore.updateDoc === 'function') {
-                var tenantRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId);
+                var tenantRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId);
                 await window.firestore.updateDoc(tenantRef, {
                   'settings.parentPortal': portalCfg
                 });
-                var portalConfigRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'portal', 'config');
+                var portalConfigRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'portal', 'config');
                 await window.firestore.setDoc(portalConfigRef, lightPortalConfig, { merge: true });
                 console.log('[ParentPortalSettings] Direct write to settings.parentPortal and portal/config succeeded for ' + currentSchoolId);
               }
@@ -6225,7 +6225,7 @@
 
             if (SchoolApp.isStudentsMigrated && SchoolApp.isStudentsMigrated()) {
               try {
-                var ref = window.firestore.doc(window.db, 'tenant_data', SchoolApp.store.currentSchoolId, 'students', id);
+                var ref = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', SchoolApp.store.currentSchoolId, 'students', id);
                 await window.firestore.updateDoc(ref, {
                   status: origStatus,
                   statusBeforeDelete: null,

@@ -511,7 +511,7 @@
           if (SchoolApp.isStudentsMigrated && SchoolApp.isStudentsMigrated()) {
             deleted.forEach(function(s) {
               try {
-                var ref = window.firestore.doc(window.db, 'tenant_data', SchoolApp.store.currentSchoolId, 'students', s.id);
+                var ref = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', SchoolApp.store.currentSchoolId, 'students', s.id);
                 window.firestore.updateDoc(ref, {
                   status: 'Deleted',
                   statusBeforeDelete: s.statusBeforeDelete,
@@ -562,7 +562,7 @@
         return { studentId: studentId, customFields: {}, additionalParentPhones: [], updatedAt: null, updatedBy: null };
       }
       try {
-        var db = window.db;
+        var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
         var fs = window.firestore;
         var collName = isTeacher ? 'student_profiles_shared' : 'student_profiles';
         var docRef = fs.doc(db, 'tenant_data', schoolId, collName, studentId);
@@ -590,7 +590,7 @@
         return { success: false, reason: 'impersonating' };
       }
 
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
       var fs = window.firestore;
       var studentId = coreStudentData.id;
 
@@ -1528,7 +1528,7 @@
 
       if (SchoolApp.isStudentsMigrated && SchoolApp.isStudentsMigrated()) {
         try {
-          var ref = window.firestore.doc(window.db, 'tenant_data', SchoolApp.store.currentSchoolId, 'students', id);
+          var ref = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', SchoolApp.store.currentSchoolId, 'students', id);
           await window.firestore.updateDoc(ref, {
             status: 'Deleted',
             statusBeforeDelete: origStatus,

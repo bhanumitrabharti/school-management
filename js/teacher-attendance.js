@@ -188,7 +188,7 @@
             try {
               if (SchoolApp.isStorageVersion2 && SchoolApp.isStorageVersion2(currentSchoolId)) {
                 var mKey = (punchOutRecord.date || new Date().toISOString().split('T')[0]).slice(0, 7);
-                var punchDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'teacher_attendance', mKey, 'teachers', punchOutRecord.teacherId);
+                var punchDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'teacher_attendance', mKey, 'teachers', punchOutRecord.teacherId);
                 await window.firestore.setDoc(punchDocRef, {
                   month: mKey,
                   teacherId: punchOutRecord.teacherId,
@@ -197,7 +197,7 @@
                   updatedAt: new Date().toISOString()
                 }, { merge: true });
               } else if (window.firestore.updateDoc && window.firestore.arrayUnion) {
-                var rootDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId);
+                var rootDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId);
                 await window.firestore.updateDoc(rootDocRef, {
                   teacherAttendance: window.firestore.arrayUnion(punchOutRecord)
                 });
@@ -270,7 +270,7 @@
         try {
           if (SchoolApp.isStorageVersion2 && SchoolApp.isStorageVersion2(currentSchoolId)) {
             var mKey = (punchRecord.date || new Date().toISOString().split('T')[0]).slice(0, 7);
-            var punchDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'teacher_attendance', mKey, 'teachers', punchRecord.teacherId);
+            var punchDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'teacher_attendance', mKey, 'teachers', punchRecord.teacherId);
             await window.firestore.setDoc(punchDocRef, {
               month: mKey,
               teacherId: punchRecord.teacherId,
@@ -279,7 +279,7 @@
               updatedAt: new Date().toISOString()
             }, { merge: true });
           } else if (window.firestore.updateDoc && window.firestore.arrayUnion) {
-            var rootDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId);
+            var rootDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId);
             await window.firestore.updateDoc(rootDocRef, {
               teacherAttendance: window.firestore.arrayUnion(punchRecord)
             });
@@ -558,10 +558,10 @@
       if (currentSchoolId && window.firestore) {
         try {
           if (SchoolApp.isStorageVersion2 && SchoolApp.isStorageVersion2(currentSchoolId)) {
-            var reqDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'attendance_requests', request.id);
+            var reqDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'attendance_requests', request.id);
             await window.firestore.setDoc(reqDocRef, request, { merge: true });
           } else if (window.firestore.updateDoc && window.firestore.arrayUnion) {
-            var rootDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId);
+            var rootDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId);
             await window.firestore.updateDoc(rootDocRef, {
               attendanceRequests: window.firestore.arrayUnion(request),
               teacherCorrectionRequests: window.firestore.arrayUnion(request)

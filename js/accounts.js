@@ -379,7 +379,7 @@
       var schoolId = this.getSchoolId();
       if (!schoolId) throw new Error('No active school context found.');
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       // 1. Fetch settings
       var settingsRef = fs.doc(db, 'tenant_data', schoolId, 'accounts_settings', 'main');
@@ -554,7 +554,7 @@
       var schoolId = this.getSchoolId();
       if (!schoolId) return;
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       try {
         var runRef = fs.doc(db, 'tenant_data', schoolId, 'payroll_runs', month);
@@ -752,7 +752,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       var fyMonth = parseInt(document.getElementById('setup-fy-month').value, 10) || 4;
       var entityType = document.getElementById('setup-entity-type').value || 'trust_society';
@@ -2027,7 +2027,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       var date = document.getElementById('rcp-date').value;
       var amountRupees = parseFloat(document.getElementById('rcp-amount').value);
@@ -2199,7 +2199,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
       var userDesc = (SchoolApp.currentUser && (SchoolApp.currentUser.firstName + ' ' + (SchoolApp.currentUser.lastName || '')).trim()) || 'Admin';
 
       try {
@@ -2732,7 +2732,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       var date = document.getElementById('exp-date').value;
       var amountRupees = parseFloat(document.getElementById('exp-amount').value);
@@ -2970,7 +2970,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
       var userDesc = (SchoolApp.currentUser && (SchoolApp.currentUser.firstName + ' ' + (SchoolApp.currentUser.lastName || '')).trim()) || 'Admin';
 
       try {
@@ -3294,7 +3294,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       var amountPaise = Math.round(amountRupees * 100);
       var fy = this.getFinancialYear(date);
@@ -3442,7 +3442,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
       var userDesc = (SchoolApp.currentUser && (SchoolApp.currentUser.firstName + ' ' + (SchoolApp.currentUser.lastName || '')).trim()) || 'Admin';
 
       try {
@@ -4714,7 +4714,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       try {
         var accRef = fs.doc(db, 'tenant_data', schoolId, 'accounts_chart', code);
@@ -4740,7 +4740,7 @@
     toggleAccountStatus: async function (code, newActive) {
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       try {
         var accRef = fs.doc(db, 'tenant_data', schoolId, 'accounts_chart', code);
@@ -5249,7 +5249,7 @@
       var lines = this.getDraftOpeningLines();
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
       var currentFY = this.getFinancialYear();
 
       try {
@@ -5315,7 +5315,7 @@
       var lines = this.getDraftOpeningLines();
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
       var currentFY = this.getFinancialYear();
       var userDesc = (SchoolApp.currentUser && (SchoolApp.currentUser.firstName + ' ' + (SchoolApp.currentUser.lastName || '')).trim()) || 'Admin';
 
@@ -5405,7 +5405,7 @@
       try {
         var schoolId = this.getSchoolId();
         var fs = window.firestore;
-        var db = window.db;
+        var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
         var nowIso = new Date().toISOString();
 
         var updatedBankAccounts = bankAccounts.map(function (b) {
@@ -5492,7 +5492,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
       var nowIso = new Date().toISOString();
 
       var updatePayload = {
@@ -5578,7 +5578,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       try {
         var s = this.settings || {};
@@ -6258,7 +6258,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       var existingInputs = {};
       try {
@@ -6339,7 +6339,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       var lop = parseFloat(document.getElementById('inp-lop').value) || 0;
       var addRupees = parseFloat(document.getElementById('inp-add').value) || 0;
@@ -6671,7 +6671,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       var name = document.getElementById('staff-name').value.trim();
       var role = document.getElementById('staff-role').value;
@@ -6733,7 +6733,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       try {
         var staffRef = fs.doc(db, 'tenant_data', schoolId, 'staff', staffId);
@@ -6989,7 +6989,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       var grossRupees = parseFloat(document.getElementById('prof-gross').value) || 0;
       var basicRupees = parseFloat(document.getElementById('prof-basic').value) || 0;
@@ -7287,7 +7287,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       var empVal = document.getElementById('adv-emp').value;
       if (!empVal) {
@@ -7351,7 +7351,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       try {
         var advRef = fs.doc(db, 'tenant_data', schoolId, 'accounts_advances', advId);
@@ -7494,7 +7494,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       var type = document.getElementById('stat-type').value;
       var forMonth = document.getElementById('stat-month').value;
@@ -7553,7 +7553,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       try {
         var statRef = fs.doc(db, 'tenant_data', schoolId, 'accounts_statutory_payments', statId);
@@ -7750,7 +7750,7 @@
 
       var schoolId = this.getSchoolId();
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
       var daysBasis = document.getElementById('pset-days-basis').value;
       var lopAtt = document.getElementById('pset-lop-att').checked;

@@ -27,7 +27,8 @@ const ALLOWED_STAGES = new Set([
   'tenant_watchdog',
   'tenant_hydration',
   'tenant_retry_ok',
-  'tenant_retry_fail'
+  'tenant_retry_fail',
+  'firestore_terminated'
 ]);
 const ALLOWED_ERROR_CODES = new Set([
   'permission-denied',
@@ -36,6 +37,8 @@ const ALLOWED_ERROR_CODES = new Set([
   'deadline-exceeded',
   'resource-exhausted',
   'failed-precondition',
+  'client_terminated',
+  'recovery_failed',
   'not-found',
   'cancelled',
   'aborted',

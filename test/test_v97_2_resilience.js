@@ -241,7 +241,7 @@ async function seedEmulatorData() {
     await ctx.firestore().collection('client_errors').doc('seed_err_1').set({
       schoolId: TENANT_ID,
       role: 'admin',
-      appVersion: 'v99',
+      appVersion: 'v99.1',
       stage: 'login_verify',
       errorCode: 'http_500',
       userAgentFamily: 'Chrome/Windows',
@@ -337,7 +337,7 @@ async function seedEmulatorData() {
       body: JSON.stringify({
         schoolId: TENANT_ID,
         role: 'admin',
-        appVersion: 'v99',
+        appVersion: 'v99.1',
         stage: 'login_verify',
         errorCode: 'http_500'
       })
@@ -377,14 +377,14 @@ async function seedEmulatorData() {
       const r = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': testIp },
-        body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v99', stage: 'login_verify', errorCode: 'http_500' })
+        body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v99.1', stage: 'login_verify', errorCode: 'http_500' })
       });
       assert.strictEqual(r.status, 200, `Request ${k}/20 from same IP should succeed`);
     }
     const r21 = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': testIp },
-      body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v99', stage: 'login_verify', errorCode: 'http_500' })
+      body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v99.1', stage: 'login_verify', errorCode: 'http_500' })
     });
     assert.strictEqual(r21.status, 429, '21st request within 15m from same IP must return 429');
 
@@ -398,7 +398,7 @@ async function seedEmulatorData() {
     const rCap = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.99' },
-      body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v99', stage: 'login_verify', errorCode: 'http_500' })
+      body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v99.1', stage: 'login_verify', errorCode: 'http_500' })
     });
     assert.strictEqual(rCap.status, 429, 'Global 500/day cap must return 429');
 
@@ -414,13 +414,13 @@ async function seedEmulatorData() {
   const browser = await chromium.launch({ headless: true });
 
   try {
-    await test('2.1: Stale-client guard detects v96 != v99, preserves non-Pitthu caches, reloads once with no spurious SW banner', async () => {
+    await test('2.1: Stale-client guard detects v96 != v99.1, preserves non-Pitthu caches, reloads once with no spurious SW banner', async () => {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const page = await ctx.newPage();
 
-      // Inject old APP_VERSION only on the very first load (when sessionStorage sw_reloaded_v99 is empty)
+      // Inject old APP_VERSION only on the very first load (when sessionStorage sw_reloaded_v99.1 is empty)
       await page.addInitScript(() => {
-        if (!sessionStorage.getItem('sw_reloaded_v99')) {
+        if (!sessionStorage.getItem('sw_reloaded_v99.1')) {
           window.APP_VERSION = 'v96';
         }
       });
@@ -431,7 +431,7 @@ async function seedEmulatorData() {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify({ version: 'v99', buildTime: '2026-12-08T17:50:00.000Z' })
+          body: JSON.stringify({ version: 'v99.1', buildTime: '2026-12-08T17:50:00.000Z' })
         });
       });
 
@@ -448,7 +448,7 @@ async function seedEmulatorData() {
         await c1.put('/fake-old.js', new Response('old'));
         const c2 = await caches.open('unrelated-analytics-v1');
         await c2.put('/other.json', new Response('keep'));
-        sessionStorage.removeItem('sw_reloaded_v99');
+        sessionStorage.removeItem('sw_reloaded_v99.1');
       });
 
       let navigationCount = 0;
@@ -461,10 +461,10 @@ async function seedEmulatorData() {
         timeout: 30000
       });
 
-      // Wait until the single reload finishes and settles onto v99
+      // Wait until the single reload finishes and settles onto v99.1
       await page.waitForFunction(() => (
-        sessionStorage.getItem('sw_reloaded_v99') === 'true' &&
-        window.APP_VERSION === 'v99' &&
+        sessionStorage.getItem('sw_reloaded_v99.1') === 'true' &&
+        window.APP_VERSION === 'v99.1' &&
         document.readyState === 'complete'
       ), null, { timeout: 20000 });
       await page.waitForTimeout(1000);
@@ -472,7 +472,7 @@ async function seedEmulatorData() {
       const state = await page.evaluate(async () => {
         const cacheNames = await caches.keys();
         return {
-          reloadedFlag: sessionStorage.getItem('sw_reloaded_v99'),
+          reloadedFlag: sessionStorage.getItem('sw_reloaded_v99.1'),
           cacheNames,
           appVersion: window.APP_VERSION,
           hasRefreshBanner: !!document.getElementById('sw-refresh-banner')
@@ -482,7 +482,7 @@ async function seedEmulatorData() {
       assert.strictEqual(state.reloadedFlag, 'true', 'Loop-guard sessionStorage key must be set');
       assert.ok(!state.cacheNames.includes('erp-cache-v40'), 'Stale Pitthu cache erp-cache-v40 must be deleted');
       assert.ok(state.cacheNames.includes('unrelated-analytics-v1'), 'Non-Pitthu cache must be preserved');
-      assert.strictEqual(state.appVersion, 'v99', 'After reload, latest v99 must be active');
+      assert.strictEqual(state.appVersion, 'v99.1', 'After reload, latest v99.1 must be active');
       assert.strictEqual(state.hasRefreshBanner, false, 'First SW claim must NOT show spurious refresh banner');
       assert.ok(navigationCount <= 3, `Expected single reload without infinite loop (navigations=${navigationCount})`);
       assert.ok(beaconPayloads.some(p => p.stage === 'stale_client'), 'Expected stale_client beacon');

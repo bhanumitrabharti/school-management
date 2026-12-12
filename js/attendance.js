@@ -1521,10 +1521,10 @@
 
     try {
       if (!archivedRecordsCache) {
-        if (!window.firestore || !window.db) {
+        if (!window.firestore || !(window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) {
           throw new Error('Firestore client is not available.');
         }
-        var docRef = window.firestore.doc(window.db, 'tenant_data', docId);
+        var docRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', docId);
         var docSnap = await window.firestore.getDoc(docRef);
 
         if (!docSnap.exists()) {
@@ -1800,14 +1800,14 @@
         if (SchoolApp.isStorageVersion2 && SchoolApp.isStorageVersion2(currentSchoolId)) {
           var intimId = entry.id || ('int_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7));
           entry.id = intimId;
-          var intRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'absence_intimations', intimId);
+          var intRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'absence_intimations', intimId);
           window.firestore.setDoc(intRef, entry, { merge: true }).catch(function(err) {
             console.warn('[Attendance] Error logging absence intimation via subcollection:', err);
           });
           return;
         }
         if (window.firestore.updateDoc && window.firestore.arrayUnion) {
-          var rootDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId);
+          var rootDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId);
           window.firestore.updateDoc(rootDocRef, {
             absenceIntimationLog: window.firestore.arrayUnion(entry)
           }).catch(function(err) {

@@ -316,7 +316,7 @@
         return { teacherId: teacherId, customFields: {}, updatedAt: null, updatedBy: null };
       }
       try {
-        var db = window.db;
+        var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
         var fs = window.firestore;
         var docRef = fs.doc(db, 'tenant_data', schoolId, 'teacher_profiles', teacherId);
         var snap = await fs.getDoc(docRef);
@@ -342,7 +342,7 @@
         return { success: false, reason: 'impersonating' };
       }
 
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
       var fs = window.firestore;
       var teacherId = coreTeacherData.id;
 

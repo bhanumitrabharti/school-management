@@ -13,33 +13,119 @@ const firebaseConfig = {
 };
 const app = initializeApp(firebaseConfig);
 
-function createFirestoreInstance() {
-  let dbInst;
+let _activeApp = app;
+let _recoveryAppCounter = 0;
+let _lastTerminatedDb = null;
+let _tabLockRelease = null;
+
+function isDbTerminated(dbInst) {
+  return !dbInst || dbInst._terminated === true || !!(dbInst._delegate && dbInst._delegate._terminated === true);
+}
+
+function isFirestoreTerminatedError(err) {
+  if (!err) return false;
+  var msg = String(err.message || err || '').toLowerCase();
+  return msg.indexOf('already been terminated') !== -1 || (err.code === 'failed-precondition' && msg.indexOf('terminated') !== -1);
+}
+
+function acquireTabPresenceLock() {
   try {
-    dbInst = initializeFirestore(app, {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager()
-      })
-    });
-  } catch (e) {
-    dbInst = getFirestore(app);
-  }
+    if (typeof navigator === 'undefined' || !navigator.locks || typeof navigator.locks.request !== 'function') return;
+    if (_tabLockRelease) return;
+    navigator.locks.request('pitthu_fs_tab_active', { mode: 'shared' }, function() {
+      return new Promise(function(resolve) {
+        _tabLockRelease = function() {
+          _tabLockRelease = null;
+          resolve();
+        };
+      });
+    }).catch(function() { _tabLockRelease = null; });
+  } catch (_) {}
+}
+
+function releaseTabPresenceLock() {
+  try {
+    if (typeof _tabLockRelease === 'function') {
+      var rel = _tabLockRelease;
+      _tabLockRelease = null;
+      rel();
+    }
+  } catch (_) {}
+}
+
+async function hasSiblingActiveTab() {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+      releaseTabPresenceLock();
+      await new Promise(function(r) { setTimeout(r, 10); });
+      var exclusiveGranted = await navigator.locks.request('pitthu_fs_tab_active', { mode: 'exclusive', ifAvailable: true }, function(lock) {
+        return !!lock;
+      });
+      return !exclusiveGranted;
+    }
+  } catch (_) {}
+  return false;
+}
+
+function connectDbEmulatorIfConfigured(dbInst) {
   const urlParams = (typeof window !== 'undefined' && window.location) ? new URLSearchParams(window.location.search) : null;
   const emulatorPort = (urlParams && urlParams.get('emulator_port')) || (typeof window !== 'undefined' && window.__EMULATOR_PORT__);
-  if (emulatorPort) {
+  if (emulatorPort && dbInst) {
     if (typeof window !== 'undefined') window.__EMULATOR_PORT__ = emulatorPort;
     try {
       connectFirestoreEmulator(dbInst, '127.0.0.1', parseInt(emulatorPort, 10));
       console.log('[Firebase] Connected to local Firestore emulator on 127.0.0.1:' + emulatorPort);
     } catch (e) {
-      console.warn('[Firebase] Emulator connection warning:', e);
+      if (!String(e && e.message || '').includes('already been called')) {
+        console.warn('[Firebase] Emulator connection warning:', e);
+      }
     }
   }
-  window.db = dbInst;
+}
+
+function createFirestoreInstance(avoidDb) {
+  const avoided = avoidDb || _lastTerminatedDb || null;
+  let dbInst = null;
+  try {
+    // Use per-tab memory cache so tab-scoped Auth UIDs (browserSessionPersistence)
+    // never share a cross-tab IndexedDB Primary Lease or terminate sibling tabs on logout.
+    dbInst = initializeFirestore(_activeApp, {});
+  } catch (e) {
+    try {
+      const existing = getFirestore(_activeApp);
+      if (existing && !isDbTerminated(existing) && existing !== avoided) {
+        dbInst = existing;
+      }
+    } catch (_) {}
+  }
+  if (!dbInst || isDbTerminated(dbInst) || dbInst === avoided) {
+    try {
+      _activeApp = initializeApp(firebaseConfig, 'pitthu-fs-' + (++_recoveryAppCounter));
+      dbInst = initializeFirestore(_activeApp, {});
+    } catch (freshErr) {
+      console.error('[Firebase] Failed creating recovery Firestore instance:', freshErr);
+      try { dbInst = dbInst || getFirestore(_activeApp); } catch (_) {}
+    }
+  }
+  connectDbEmulatorIfConfigured(dbInst);
+  dbInstance = dbInst;
+  if (typeof window !== 'undefined') {
+    window.db = dbInst;
+  }
   return dbInst;
 }
 
-let dbInstance = createFirestoreInstance();
+function getLiveDb() {
+  var cur = (typeof window !== 'undefined' && window.db) ? window.db : dbInstance;
+  if (!cur || isDbTerminated(cur) || (cur === _lastTerminatedDb && _lastTerminatedDb !== null)) {
+    cur = createFirestoreInstance(cur || _lastTerminatedDb);
+  }
+  return cur;
+}
+
+let dbInstance = null;
+dbInstance = createFirestoreInstance();
+acquireTabPresenceLock();
 export const db = dbInstance;
 
 let authInst = getAuth(app);
@@ -55,15 +141,198 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v99';
+window.APP_VERSION = window.APP_VERSION || 'v99.1';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
 
-// Expose Firestore and Auth globally for any non-module components
+// Expose Firestore and Auth globally with resilient live-instance & terminated-client recovery wrappers
 window.db = dbInstance;
+window.getDb = getLiveDb;
 window.auth = authInst;
-window.firestore = { doc, getDoc, getDocFromServer, setDoc, updateDoc, deleteDoc, collection, getDocs, onSnapshot, serverTimestamp: (typeof serverTimestamp !== 'undefined' ? serverTimestamp : undefined), increment: (typeof increment !== 'undefined' ? increment : undefined), FieldPath, waitForPendingWrites, terminate, clearIndexedDbPersistence, createFirestoreInstance, query, where, limit, orderBy, startAfter, writeBatch, deleteField, arrayUnion, runTransaction };
+
+const _querySpecs = new WeakMap();
+function _isRefOrQuery(obj) {
+  return !!(obj && typeof obj === 'object' && ('path' in obj || 'type' in obj || _querySpecs.has(obj)));
+}
+function _rebindTarget(target, freshDb) {
+  if (!target || typeof target !== 'object') return target;
+  if (_querySpecs.has(target)) {
+    const spec = _querySpecs.get(target);
+    return wrappedQuery(_rebindTarget(spec.target, freshDb), ...spec.constraints);
+  }
+  if (typeof target.path === 'string' && target.path.length > 0) {
+    const segs = target.path.split('/').filter(Boolean);
+    return (segs.length % 2 === 0) ? doc(freshDb, target.path) : collection(freshDb, target.path);
+  }
+  return target;
+}
+function _resolveDbOrRef(firstArg) {
+  if (_isRefOrQuery(firstArg)) {
+    const liveDb = getLiveDb();
+    return (firstArg.firestore && firstArg.firestore !== liveDb) ? _rebindTarget(firstArg, liveDb) : firstArg;
+  }
+  if (!firstArg || isDbTerminated(firstArg) || firstArg === _lastTerminatedDb) {
+    return getLiveDb();
+  }
+  return firstArg;
+}
+function wrappedDoc(firstArg, ...segs) {
+  return doc(_resolveDbOrRef(firstArg), ...segs);
+}
+function wrappedCollection(firstArg, ...segs) {
+  return collection(_resolveDbOrRef(firstArg), ...segs);
+}
+function wrappedQuery(target, ...constraints) {
+  const q = query(target, ...constraints);
+  if (q && (typeof q === 'object' || typeof q === 'function')) {
+    try { _querySpecs.set(q, { target, constraints }); } catch (_) {}
+  }
+  return q;
+}
+async function _runFsWithRecovery(execFn, retryWithFreshDb) {
+  try {
+    return await execFn();
+  } catch (err) {
+    if (!isFirestoreTerminatedError(err)) throw err;
+    console.warn('[Firestore Recovery] Detected terminated Firestore client during operation; recovering...');
+    try {
+      if (window.SchoolApp && typeof window.SchoolApp.logClientError === 'function') {
+        window.SchoolApp.logClientError('firestore_terminated', (err && err.code) || 'failed-precondition', {});
+      }
+    } catch (_) {}
+    let freshDb = null;
+    try {
+      freshDb = (window.SchoolApp && typeof window.SchoolApp.recoverFirestoreInstance === 'function')
+        ? await window.SchoolApp.recoverFirestoreInstance()
+        : createFirestoreInstance(window.db);
+    } catch (recErr) {
+      console.error('[Firestore Recovery] Failed to recreate instance:', recErr);
+    }
+    if (!freshDb || isDbTerminated(freshDb)) {
+      try {
+        if (window.SchoolApp && typeof window.SchoolApp.logClientError === 'function') {
+          window.SchoolApp.logClientError('firestore_terminated', 'recovery_failed', {});
+        }
+        if (window.SchoolApp && typeof window.SchoolApp.showToast === 'function') {
+          window.SchoolApp.showToast('Session connection was reset. Please refresh the page to save your changes.', 'error');
+        }
+      } catch (_) {}
+      throw new Error('Please refresh the page and try again.');
+    }
+    try {
+      return await retryWithFreshDb(freshDb);
+    } catch (retryErr) {
+      if (isFirestoreTerminatedError(retryErr)) {
+        try {
+          if (window.SchoolApp && typeof window.SchoolApp.logClientError === 'function') {
+            window.SchoolApp.logClientError('firestore_terminated', 'recovery_failed', {});
+          }
+          if (window.SchoolApp && typeof window.SchoolApp.showToast === 'function') {
+            window.SchoolApp.showToast('Session connection was reset. Please refresh the page to save your changes.', 'error');
+          }
+        } catch (_) {}
+        throw new Error('Please refresh the page and try again.');
+      }
+      throw retryErr;
+    }
+  }
+}
+function wrappedSetDoc(ref, data, opts) {
+  return _runFsWithRecovery(
+    () => (opts !== undefined ? setDoc(ref, data, opts) : setDoc(ref, data)),
+    (freshDb) => {
+      const fRef = _rebindTarget(ref, freshDb);
+      return opts !== undefined ? setDoc(fRef, data, opts) : setDoc(fRef, data);
+    }
+  );
+}
+function wrappedUpdateDoc(ref, ...args) {
+  return _runFsWithRecovery(
+    () => updateDoc(ref, ...args),
+    (freshDb) => updateDoc(_rebindTarget(ref, freshDb), ...args)
+  );
+}
+function wrappedDeleteDoc(ref) {
+  return _runFsWithRecovery(
+    () => deleteDoc(ref),
+    (freshDb) => deleteDoc(_rebindTarget(ref, freshDb))
+  );
+}
+function wrappedGetDoc(ref) {
+  return _runFsWithRecovery(
+    () => getDoc(ref),
+    (freshDb) => getDoc(_rebindTarget(ref, freshDb))
+  );
+}
+function wrappedGetDocFromServer(ref) {
+  return _runFsWithRecovery(
+    () => getDocFromServer(ref),
+    (freshDb) => getDocFromServer(_rebindTarget(ref, freshDb))
+  );
+}
+function wrappedGetDocs(target) {
+  return _runFsWithRecovery(
+    () => getDocs(target),
+    (freshDb) => getDocs(_rebindTarget(target, freshDb))
+  );
+}
+function _wrapTransaction(tx, activeDb) {
+  if (!tx || typeof tx !== 'object') return tx;
+  return {
+    get: (ref) => tx.get(_rebindTarget(ref, activeDb)),
+    set: (ref, data, opts) => (opts !== undefined ? tx.set(_rebindTarget(ref, activeDb), data, opts) : tx.set(_rebindTarget(ref, activeDb), data)),
+    update: (ref, ...args) => tx.update(_rebindTarget(ref, activeDb), ...args),
+    delete: (ref) => tx.delete(_rebindTarget(ref, activeDb))
+  };
+}
+function wrappedRunTransaction(dbArg, updateFn, options) {
+  const initialDb = (!dbArg || isDbTerminated(dbArg) || dbArg === _lastTerminatedDb) ? getLiveDb() : dbArg;
+  return _runFsWithRecovery(
+    () => runTransaction(initialDb, (tx) => updateFn(_wrapTransaction(tx, initialDb)), options),
+    (freshDb) => runTransaction(freshDb, (tx) => updateFn(_wrapTransaction(tx, freshDb)), options)
+  );
+}
+function wrappedWriteBatch(dbArg) {
+  const initialDb = (!dbArg || isDbTerminated(dbArg) || dbArg === _lastTerminatedDb) ? getLiveDb() : dbArg;
+  const realBatch = writeBatch(initialDb);
+  const ops = [];
+  const batchProxy = {
+    set: (ref, data, opts) => {
+      ops.push({ op: 'set', ref, args: opts !== undefined ? [data, opts] : [data] });
+      if (opts !== undefined) realBatch.set(ref, data, opts);
+      else realBatch.set(ref, data);
+      return batchProxy;
+    },
+    update: (ref, ...args) => {
+      ops.push({ op: 'update', ref, args });
+      realBatch.update(ref, ...args);
+      return batchProxy;
+    },
+    delete: (ref) => {
+      ops.push({ op: 'delete', ref, args: [] });
+      realBatch.delete(ref);
+      return batchProxy;
+    },
+    commit: () => _runFsWithRecovery(
+      () => realBatch.commit(),
+      (freshDb) => {
+        const retryBatch = writeBatch(freshDb);
+        for (let i = 0; i < ops.length; i++) {
+          const item = ops[i];
+          const fRef = _rebindTarget(item.ref, freshDb);
+          if (item.op === 'set') retryBatch.set(fRef, ...item.args);
+          else if (item.op === 'update') retryBatch.update(fRef, ...item.args);
+          else if (item.op === 'delete') retryBatch.delete(fRef);
+        }
+        return retryBatch.commit();
+      }
+    )
+  };
+  return batchProxy;
+}
+
+window.firestore = { doc: wrappedDoc, getDoc: wrappedGetDoc, getDocFromServer: wrappedGetDocFromServer, setDoc: wrappedSetDoc, updateDoc: wrappedUpdateDoc, deleteDoc: wrappedDeleteDoc, collection: wrappedCollection, getDocs: wrappedGetDocs, onSnapshot, serverTimestamp: (typeof serverTimestamp !== 'undefined' ? serverTimestamp : undefined), increment: (typeof increment !== 'undefined' ? increment : undefined), FieldPath, waitForPendingWrites, terminate, clearIndexedDbPersistence, createFirestoreInstance, getDb: getLiveDb, isTerminatedError: isFirestoreTerminatedError, query: wrappedQuery, where, limit, orderBy, startAfter, writeBatch: wrappedWriteBatch, deleteField, arrayUnion, runTransaction: wrappedRunTransaction };
 const storage = getStorage(app);
 const urlParamsStorage = (typeof window !== 'undefined' && window.location) ? new URLSearchParams(window.location.search) : null;
 const storageEmulatorPort = (urlParamsStorage && urlParamsStorage.get('storage_emulator_port')) || (typeof window !== 'undefined' && window.__STORAGE_EMULATOR_PORT__);
@@ -98,6 +367,59 @@ window.SchoolApp = {
   _saveQueue: Promise.resolve(),
   _pendingSaveCount: 0,
   _lastFeeSaveBlockedReason: null,
+  _firestoreRecoveryPromise: null,
+
+  getDb: function() {
+    return getLiveDb();
+  },
+
+  recoverFirestoreInstance: async function() {
+    var self = this;
+    if (self._firestoreRecoveryPromise) {
+      return await self._firestoreRecoveryPromise;
+    }
+    self._firestoreRecoveryPromise = (async function() {
+      var oldDb = (typeof window !== 'undefined' && window.db) || dbInstance || null;
+      _lastTerminatedDb = oldDb;
+      try {
+        if (typeof self._unsubscribeAllListeners === 'function') {
+          self._unsubscribeAllListeners(true);
+        }
+      } catch (_) {}
+      self._studentsSubcollectionActive = false;
+      var termFn = (window.firestore && window.firestore.terminate) || terminate;
+      if (oldDb && typeof termFn === 'function') {
+        try {
+          await Promise.race([
+            Promise.resolve(termFn(oldDb)).catch(function() {}),
+            new Promise(function(resolve) { setTimeout(resolve, 1500); })
+          ]);
+        } catch (_) {}
+      }
+      var createFn = (window.firestore && window.firestore.createFirestoreInstance) || createFirestoreInstance;
+      var newDb = createFn(oldDb);
+      if (typeof window !== 'undefined') window.db = newDb;
+      // Schedule listener re-attachment after any in-flight retried write completes
+      setTimeout(function() {
+        try {
+          if (self._isLoggingOut) return;
+          var sid = (self.store && self.store.currentSchoolId) || self.currentSchoolId;
+          if (sid && self.currentUser && self.isSchoolAccessVerified && self.isSchoolAccessVerified(sid)) {
+            if (!self.tenantListenerUnsubscribe && typeof self.initTenantStore === 'function') {
+              self.initTenantStore(sid, true).catch(function() {});
+            }
+            if (typeof self.attachAuthenticatedListeners === 'function') {
+              self.attachAuthenticatedListeners(sid);
+            }
+          }
+        } catch (_) {}
+      }, 1200);
+      return newDb;
+    })().finally(function() {
+      self._firestoreRecoveryPromise = null;
+    });
+    return await self._firestoreRecoveryPromise;
+  },
 
   getIstDateString() {
     var istNow = new Date(Date.now() + 330 * 60 * 1000);
@@ -139,7 +461,7 @@ window.SchoolApp = {
       if (typeof sessionStorage !== 'undefined') {
         try { sessionStorage.setItem(sessionKey, '1'); } catch (_) {}
       }
-      var usageRef = window.firestore.doc(window.db, 'tenant_data', schoolId, 'usage_daily', dateStr);
+      var usageRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', schoolId, 'usage_daily', dateStr);
       var payload = {
         last_seen_at: window.firestore.serverTimestamp(),
         last_seen_role: normRole
@@ -374,7 +696,7 @@ window.SchoolApp = {
       var payload = {
         schoolId: String(sid).slice(0, 64),
         role: String(role).slice(0, 16),
-        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v99').slice(0, 24),
+        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v99.1').slice(0, 24),
         stage: String(stage || 'unknown').slice(0, 40),
         errorCode: String(errorCode || 'unknown').slice(0, 80),
         userAgentFamily: this.getUserAgentFamily()
@@ -421,11 +743,34 @@ window.SchoolApp = {
     // denied, etc). Retrying these just burns ~6 extra seconds while the
     // "Saving..." UI sits stuck on a request that was always going to fail.
     var nonRetryableCodes = ['invalid-argument', 'resource-exhausted', 'permission-denied', 'unauthenticated', 'failed-precondition'];
+    var recoveredTerminated = false;
     for (let i = 0; i < attempts; i++) {
       try {
         await fn();
         return true;
       } catch(e) {
+        if (isFirestoreTerminatedError(e)) {
+          if (!recoveredTerminated) {
+            recoveredTerminated = true;
+            console.warn('[Save] Firestore client terminated; logging beacon and recovering once...');
+            if (typeof this.logClientError === 'function') {
+              this.logClientError('firestore_terminated', (e && e.code) || 'failed-precondition', {});
+            }
+            try {
+              var newDb = await this.recoverFirestoreInstance();
+              if (newDb && !isDbTerminated(newDb)) {
+                continue;
+              }
+            } catch (recErr) {
+              console.error('[Save] Firestore recovery failed:', recErr);
+            }
+          }
+          if (typeof this.logClientError === 'function') {
+            this.logClientError('firestore_terminated', 'recovery_failed', {});
+          }
+          this.showToast('Session connection reset. Please refresh the page and try saving again.', 'error');
+          return false;
+        }
         var code = e && e.code;
         if (nonRetryableCodes.indexOf(code) !== -1) {
           console.error('[Save] Non-retryable Firestore error:', code, e && e.message);
@@ -460,7 +805,7 @@ window.SchoolApp = {
       this.showToast('Save failed: No active school identified.', 'error');
       return { success: false, reason: 'no_school_id' };
     }
-    const docRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId);
+    const docRef = window.firestore.doc((typeof this.getDb === 'function' ? this.getDb() : (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db) : window.db)), 'tenant_data', currentSchoolId);
     const payload = JSON.parse(JSON.stringify(this.store));
     // PRUNE FOREIGN METADATA: Never persist payload.schools into tenant_data for ANY school
     delete payload.schools;
@@ -730,16 +1075,20 @@ window.SchoolApp = {
       var allowWipe = prep.allowWipe;
 
       // CHANGE 2: Subcollection Safety Net — diff and sync any mutated student docs
-      if (this.isStudentsMigrated(currentSchoolId) && window.firestore && window.db) {
+      if (this.isStudentsMigrated(currentSchoolId) && window.firestore && (this && typeof this.getDb === "function" ? this.getDb() : (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db))) {
         await this.syncStoreStudentsToSubcollection(currentSchoolId);
       }
 
       // SCALED ARCHITECTURE: Sync mutated notices, notifications, trash, audit logs to subcollections
-      if (this.isStorageVersion2(currentSchoolId) && window.firestore && window.db) {
+      if (this.isStorageVersion2(currentSchoolId) && window.firestore && (this && typeof this.getDb === "function" ? this.getDb() : (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db))) {
         await this.syncStoreV2Subcollections(currentSchoolId);
       }
 
-      const saveFn = () => window.firestore.setDoc(docRef, payload, { merge: true });
+      var selfExec = this;
+      const saveFn = () => {
+        var freshRootRef = window.firestore.doc((selfExec && typeof selfExec.getDb === "function" ? selfExec.getDb() : (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)), 'tenant_data', currentSchoolId);
+        return window.firestore.setDoc(freshRootRef, payload, { merge: true });
+      };
       const success = await this.saveWithRetry(saveFn);
       if (!success) {
         if (!bypassLoader) this.hideLoader();
@@ -755,7 +1104,7 @@ window.SchoolApp = {
           var sLogo = (this.getLogoUrl && payload.settings) ? this.getLogoUrl(payload.settings) : ((payload.settings && (payload.settings.logoStorageUrl || payload.settings.logoUrl)) || '');
           var sTagline = (payload.settings && payload.settings.tagline) || (payload.settings && payload.settings.schoolInfo && payload.settings.schoolInfo.tagline) || '';
 
-          var schoolDocRef = window.firestore.doc(window.db, 'schools', currentSchoolId);
+          var schoolDocRef = window.firestore.doc((this && typeof this.getDb === "function" ? this.getDb() : (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)), 'schools', currentSchoolId);
           await window.firestore.updateDoc(schoolDocRef, {
             school_name: sName,
             logo_url: sLogo,
@@ -812,7 +1161,9 @@ window.SchoolApp = {
         this.hideLoader();
       }
       var isPermDenied = e && (e.code === 'permission-denied' || (e.message && e.message.includes('PERMISSION_DENIED')));
-      if (isPermDenied) {
+      if (isFirestoreTerminatedError(e) || (e && e.message && e.message.indexOf('Please refresh the page') !== -1)) {
+        this.showToast('Session connection reset. Please refresh the page and try saving again.', 'error');
+      } else if (isPermDenied) {
         this.showToast('Please refresh your browser to update the app.', 'warning', 10000);
         if (typeof window.checkServerVersion === 'function') window.checkServerVersion();
       } else {
@@ -953,7 +1304,7 @@ window.SchoolApp = {
       return { success: false, reason: 'missing_school_id' };
     }
 
-    var db = window.db;
+    var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
     var fs = window.firestore;
     if (!db || !fs) {
       console.error('[saveStudentStatus] Firestore not initialized');
@@ -1028,11 +1379,11 @@ window.SchoolApp = {
 
   loadFeeActivityLogs: async function(loadMore) {
     var schoolId = this.currentSchoolId || (this.store && this.store.currentSchoolId);
-    if (!schoolId || !window.firestore || !window.db) return [];
+    if (!schoolId || !window.firestore || !(window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) return [];
     if (!this.store) this.store = {};
     if (!Array.isArray(this.store.feeActivityLog)) this.store.feeActivityLog = [];
 
-    var collRef = window.firestore.collection(window.db, 'tenant_data', schoolId, 'fee_activity_logs');
+    var collRef = window.firestore.collection((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', schoolId, 'fee_activity_logs');
     var q;
     var pageSize = 100;
 
@@ -1087,9 +1438,9 @@ window.SchoolApp = {
 
   loadAllFeeActivityLogs: async function() {
     var schoolId = this.currentSchoolId || (this.store && this.store.currentSchoolId);
-    if (!schoolId || !window.firestore || !window.db) return this.store.feeActivityLog || [];
+    if (!schoolId || !window.firestore || !(window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) return this.store.feeActivityLog || [];
     try {
-      var collRef = window.firestore.collection(window.db, 'tenant_data', schoolId, 'fee_activity_logs');
+      var collRef = window.firestore.collection((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', schoolId, 'fee_activity_logs');
       var snap = await window.firestore.getDocs(collRef);
       var fetched = [];
       snap.forEach(function(docSnap) {
@@ -1170,7 +1521,7 @@ window.SchoolApp = {
 
   initStudentsSubcollectionListener: function(schoolId) {
     var self = this;
-    if (!window.firestore || !window.db || !schoolId) return;
+    if (!window.firestore || !(window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db) || !schoolId) return;
     if (!this.currentUser || !this.isSchoolAccessVerified(schoolId)) {
       console.warn('[Listeners] Students listener blocked: user unauthenticated or school_access unverified.');
       return;
@@ -1233,7 +1584,7 @@ window.SchoolApp = {
     this._studentsSubcollectionErrored = false;
 
     try {
-      var collRef = window.firestore.collection(window.db, 'tenant_data', schoolId, 'students');
+      var collRef = window.firestore.collection((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', schoolId, 'students');
       this._studentsSubcollectionUnsubscribe = window.firestore.onSnapshot(collRef, function(snap) {
         if (!snap) return;
         self._studentsSubcollectionErrorCount = 0;
@@ -1342,7 +1693,7 @@ window.SchoolApp = {
   loadStudentsSubcollectionAsync: async function(schoolId, timeoutMs) {
     var self = this;
     if (!schoolId) schoolId = (this.store && this.store.currentSchoolId) || '';
-    if (!schoolId || !window.firestore || !window.db) return [];
+    if (!schoolId || !window.firestore || !(window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) return [];
 
     timeoutMs = timeoutMs || 10000;
 
@@ -1359,7 +1710,7 @@ window.SchoolApp = {
     }
 
     // Direct getDocs fallback
-    var collRef = window.firestore.collection(window.db, 'tenant_data', schoolId, 'students');
+    var collRef = window.firestore.collection((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', schoolId, 'students');
     var snap = await window.firestore.getDocs(collRef);
     var students = [];
     var newServerMap = new Map();
@@ -1378,9 +1729,9 @@ window.SchoolApp = {
   },
 
   syncStoreV2Subcollections: async function(schoolId) {
-    if (!schoolId || !window.firestore || !window.db) return;
+    if (!schoolId || !window.firestore || !(window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) return;
     var fs = window.firestore;
-    var db = window.db;
+    var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
 
     try {
       // 1. Sync Notices
@@ -1460,6 +1811,9 @@ window.SchoolApp = {
         }
       }
     } catch (syncErr) {
+      if (isFirestoreTerminatedError(syncErr) || (syncErr && syncErr.message && syncErr.message.indexOf('Please refresh the page') !== -1)) {
+        throw syncErr;
+      }
       console.warn('[V2 Subcollection Sync] Warning syncing subcollections:', syncErr);
     }
 
@@ -1646,9 +2000,9 @@ window.SchoolApp = {
     var maxRetries = 3;
     var lastErr = null;
 
-    if (window.firestore && window.db && typeof window.firestore.runTransaction === 'function') {
+    if (window.firestore && (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db) && typeof window.firestore.runTransaction === 'function') {
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
       var counterRef = fs.doc(db, 'tenant_data', schoolId, 'counters', 'fee_receipts');
 
       for (var attempt = 1; attempt <= maxRetries; attempt++) {
@@ -1696,9 +2050,9 @@ window.SchoolApp = {
     var maxRetries = 3;
     var lastErr = null;
 
-    if (window.firestore && window.db && typeof window.firestore.runTransaction === 'function') {
+    if (window.firestore && (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db) && typeof window.firestore.runTransaction === 'function') {
       var fs = window.firestore;
-      var db = window.db;
+      var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
       var counterRef = fs.doc(db, 'tenant_data', schoolId, 'counters', 'certificates');
 
       for (var attempt = 1; attempt <= maxRetries; attempt++) {
@@ -1756,14 +2110,14 @@ window.SchoolApp = {
   },
 
   loadTeacherAttendanceMonth: async function(schoolId, month) {
-    if (!schoolId || !month || !window.firestore || !window.db) return;
+    if (!schoolId || !month || !window.firestore || !(window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) return;
     this._loadedAttendanceMonths = this._loadedAttendanceMonths || new Set();
     var cacheKey = schoolId + '_' + month;
     if (this._loadedAttendanceMonths.has(cacheKey)) return;
     this._loadedAttendanceMonths.add(cacheKey);
 
     var fs = window.firestore;
-    var db = window.db;
+    var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
     try {
       var punchDocsSnap = await fs.getDocs(fs.collection(db, 'tenant_data', schoolId, 'teacher_attendance', month, 'teachers')).catch(function() { return null; });
       if (punchDocsSnap && !punchDocsSnap.empty) {
@@ -1791,13 +2145,13 @@ window.SchoolApp = {
   },
 
   loadV2Subcollections: async function(schoolId) {
-    if (!schoolId || !window.firestore || !window.db || this._isLoggingOut) return;
+    if (!schoolId || !window.firestore || !(window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db) || this._isLoggingOut) return;
     if (!this.currentUser || !this.isSchoolAccessVerified(schoolId)) {
       console.warn('[Listeners] loadV2Subcollections blocked: user unauthenticated or school_access unverified.');
       return;
     }
     var fs = window.firestore;
-    var db = window.db;
+    var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
     this._v2SubcollectionsLoading = true;
 
     try {
@@ -1998,9 +2352,9 @@ window.SchoolApp = {
 
   loadOlderNotices: async function() {
     var schoolId = (this.store && this.store.currentSchoolId) || localStorage.getItem('impersonate_school_id') || '';
-    if (!schoolId || !this._lastNoticeDoc || !window.firestore || !window.db) return 0;
+    if (!schoolId || !this._lastNoticeDoc || !window.firestore || !(window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) return 0;
     var fs = window.firestore;
-    var db = window.db;
+    var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
     try {
       var q = (typeof fs.query === 'function' && typeof fs.startAfter === 'function' && typeof fs.limit === 'function')
         ? fs.query(
@@ -2047,9 +2401,9 @@ window.SchoolApp = {
 
   loadOlderNotifications: async function() {
     var schoolId = (this.store && this.store.currentSchoolId) || localStorage.getItem('impersonate_school_id') || '';
-    if (!schoolId || !this._lastNotificationDoc || !window.firestore || !window.db) return 0;
+    if (!schoolId || !this._lastNotificationDoc || !window.firestore || !(window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) return 0;
     var fs = window.firestore;
-    var db = window.db;
+    var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
     try {
       var self = this;
       var q = fs.query(
@@ -2103,7 +2457,7 @@ window.SchoolApp = {
   },
 
   syncStoreStudentsToSubcollection: async function(currentSchoolId) {
-    if (!currentSchoolId || !window.firestore || !window.db) return;
+    if (!currentSchoolId || !window.firestore || !(window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) return;
     try {
       var storeStudents = this.store.students || [];
       var serverMap = this._lastServerStudentsMap || new Map();
@@ -2151,10 +2505,10 @@ window.SchoolApp = {
 
         for (var b = 0; b < allOps.length; b += batchSize) {
           var chunk = allOps.slice(b, b + batchSize);
-          var batch = window.firestore.writeBatch(window.db);
+          var batch = window.firestore.writeBatch((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db));
           for (var c = 0; c < chunk.length; c++) {
             var op = chunk[c];
-            var ref = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'students', op.student.id);
+            var ref = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'students', op.student.id);
             if (op.type === 'set') {
               var sDoc = JSON.parse(JSON.stringify(op.student));
               sDoc.parentEmailNorm = (sDoc.parentEmailNorm || (sDoc.parentEmail || '').trim().toLowerCase());
@@ -2187,6 +2541,9 @@ window.SchoolApp = {
         this._lastServerStudentsMap = serverMap;
       }
     } catch (err) {
+      if (isFirestoreTerminatedError(err) || (err && err.message && err.message.indexOf('Please refresh the page') !== -1)) {
+        throw err;
+      }
       console.error('[Students Subcollection Auto-Sync] Error during subcollection sync:', err);
     }
   },
@@ -2217,8 +2574,8 @@ window.SchoolApp = {
 
     // 2. Dual-read: try reading from subcollection: tenant_data/{schoolId}/attendance_months/{yearMonth}/classes
     try {
-      if (window.firestore && window.db) {
-        var classesColl = window.firestore.collection(window.db, 'tenant_data', currentSchoolId, 'attendance_months', yearMonth, 'classes');
+      if (window.firestore && (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) {
+        var classesColl = window.firestore.collection((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'attendance_months', yearMonth, 'classes');
         var snap = await window.firestore.getDocs(classesColl);
         if (snap && !snap.empty) {
           var records = [];
@@ -2234,7 +2591,7 @@ window.SchoolApp = {
         }
 
         // Backward compatibility: check if un-sharded month document exists
-        var legacyDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'attendance_months', yearMonth);
+        var legacyDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'attendance_months', yearMonth);
         var legacySnap = await window.firestore.getDoc(legacyDocRef);
         if (legacySnap && legacySnap.exists()) {
           var legData = legacySnap.data() || {};
@@ -2251,8 +2608,8 @@ window.SchoolApp = {
     // 3. Fallback: check cold storage archive if configured and within date range
     if (this.store && this.store.settings && this.store.settings.attendanceArchive && this.store.settings.attendanceArchive.documentId) {
       try {
-        if (window.firestore && window.db) {
-          var archDocRef = window.firestore.doc(window.db, 'tenant_data', this.store.settings.attendanceArchive.documentId);
+        if (window.firestore && (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) {
+          var archDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', this.store.settings.attendanceArchive.documentId);
           var archSnap = await window.firestore.getDoc(archDocRef);
           if (archSnap && archSnap.exists()) {
             var archData = archSnap.data() || {};
@@ -2306,8 +2663,8 @@ window.SchoolApp = {
       return;
     }
 
-    if (window.firestore && window.db && window.firestore.onSnapshot && window.firestore.collection) {
-      var classesColl = window.firestore.collection(window.db, 'tenant_data', currentSchoolId, 'attendance_months', yearMonth, 'classes');
+    if (window.firestore && (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db) && window.firestore.onSnapshot && window.firestore.collection) {
+      var classesColl = window.firestore.collection((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'attendance_months', yearMonth, 'classes');
 
       function _scheduleAttendanceRetry() {
         self._attendanceRetryCounts[yearMonth] = (self._attendanceRetryCounts[yearMonth] || 0) + 1;
@@ -2416,11 +2773,13 @@ window.SchoolApp = {
       if (!bypassLoader) this.showLoader('Saving attendance...');
       try {
         var classId = String(record.class);
-        var docRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'attendance_months', ym, 'classes', classId);
         var classRecords = (this._attendanceMonths[ym] || []).filter(function(a) {
           return self.classesMatch(a.class, record.class, a.section, record.section);
         });
-        var saveFn = () => window.firestore.setDoc(docRef, { records: JSON.parse(JSON.stringify(classRecords)) });
+        var saveFn = () => {
+          var docRef = window.firestore.doc((self && typeof self.getDb === "function" ? self.getDb() : (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)), 'tenant_data', currentSchoolId, 'attendance_months', ym, 'classes', classId);
+          return window.firestore.setDoc(docRef, { records: JSON.parse(JSON.stringify(classRecords)) });
+        };
         var success = await this.saveWithRetry(saveFn);
         if (success) {
           console.log('[Attendance] Successfully saved class ' + classId + ' attendance to attendance_months/' + ym + '/classes/' + classId);
@@ -2429,7 +2788,7 @@ window.SchoolApp = {
         return false;
       } catch (err) {
         console.error('[Attendance] Save failed:', err);
-        this.showToast('Save failed: ' + (err.message || 'Check connection'), 'error');
+        this.showToast(isFirestoreTerminatedError(err) ? 'Session connection reset. Please refresh the page and try saving again.' : ('Save failed: ' + (err.message || 'Check connection')), 'error');
         return false;
       } finally {
         if (!bypassLoader) this.hideLoader();
@@ -2475,7 +2834,7 @@ window.SchoolApp = {
       try {
         if (ym && record.class) {
           var classId = String(record.class);
-          var docRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'attendance_months', ym, 'classes', classId);
+          var docRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'attendance_months', ym, 'classes', classId);
           var classRecords = (this._attendanceMonths[ym] || []).filter(function(a) {
             return String(a.class) === String(record.class);
           });
@@ -2516,8 +2875,8 @@ window.SchoolApp = {
     // Dual-read: try reading from subcollection: tenant_data/{schoolId}/fees_years/{year}
     // Dual-read: try reading from subcollection: tenant_data/{schoolId}/fees_years/{year}/months
     try {
-      if (window.firestore && window.db) {
-        var monthsColl = window.firestore.collection(window.db, 'tenant_data', currentSchoolId, 'fees_years', year, 'months');
+      if (window.firestore && (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) {
+        var monthsColl = window.firestore.collection((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'fees_years', year, 'months');
         var snap = await window.firestore.getDocs(monthsColl);
         if (snap && !snap.empty) {
           var transactions = [];
@@ -2533,7 +2892,7 @@ window.SchoolApp = {
         }
 
         // Backward compatibility: check if un-sharded year document exists
-        var legacyDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'fees_years', year);
+        var legacyDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'fees_years', year);
         var legacySnap = await window.firestore.getDoc(legacyDocRef);
         if (legacySnap && legacySnap.exists()) {
           var legData = legacySnap.data() || {};
@@ -2616,8 +2975,8 @@ window.SchoolApp = {
       return;
     }
 
-    if (window.firestore && window.db && window.firestore.onSnapshot && window.firestore.collection) {
-      var monthsColl = window.firestore.collection(window.db, 'tenant_data', currentSchoolId, 'fees_years', year, 'months');
+    if (window.firestore && (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db) && window.firestore.onSnapshot && window.firestore.collection) {
+      var monthsColl = window.firestore.collection((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'fees_years', year, 'months');
 
       function _scheduleFeesRetry() {
         self._feesRetryCounts[year] = (self._feesRetryCounts[year] || 0) + 1;
@@ -2760,7 +3119,7 @@ window.SchoolApp = {
       if (!bypassLoader) this.showLoader('Recording fee transaction...');
       try {
         var fs = window.firestore;
-        var db = window.db;
+        var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
         var docRef = fs.doc(db, 'tenant_data', currentSchoolId, 'fees_years', yr, 'months', mo);
         var isPayment = (txn && txn.type === 'payment');
         var needsReceiptNo = isPayment && !txn.receiptNo;
@@ -2892,7 +3251,10 @@ window.SchoolApp = {
           return f.date && String(f.date).startsWith(ymPrefix);
         });
 
-        var saveFn = () => window.firestore.setDoc(docRef, { transactions: JSON.parse(JSON.stringify(monthTxns)) });
+        var saveFn = () => {
+          var freshFeeDocRef = window.firestore.doc((self && typeof self.getDb === "function" ? self.getDb() : (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)), 'tenant_data', currentSchoolId, 'fees_years', yr, 'months', mo);
+          return window.firestore.setDoc(freshFeeDocRef, { transactions: JSON.parse(JSON.stringify(monthTxns)) });
+        };
         var success = await this.saveWithRetry(saveFn);
         if (success) {
           console.log('[Fees] Successfully saved transaction to fees_years/' + yr + '/months/' + mo);
@@ -2910,7 +3272,7 @@ window.SchoolApp = {
               if (txn && txn.receiptNo && !logEntry.receiptNo) {
                 logEntry.receiptNo = txn.receiptNo;
               }
-              var fallbackLogRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'fee_activity_logs', logEntry.id);
+              var fallbackLogRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'fee_activity_logs', logEntry.id);
               await window.firestore.setDoc(fallbackLogRef, JSON.parse(JSON.stringify(logEntry)));
             } catch (logErr) {
               console.warn('[Fees] Best-effort fallback fee_activity_logs write failed (transaction already committed):', logErr);
@@ -3028,7 +3390,7 @@ window.SchoolApp = {
             var monthTxns = self._feesYears[yKey].filter(function(f) {
               return f.date && String(f.date).startsWith(ymPrefix);
             });
-            var docRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'fees_years', yKey, 'months', mKey);
+            var docRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'fees_years', yKey, 'months', mKey);
             await window.firestore.setDoc(docRef, { transactions: JSON.parse(JSON.stringify(monthTxns)) });
           }
         }
@@ -3039,17 +3401,17 @@ window.SchoolApp = {
         if (isSubcoll) {
           if (Array.isArray(logEntries) && logEntries.length > 0) {
             try {
-              var batch = window.firestore.writeBatch(window.db);
+              var batch = window.firestore.writeBatch((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db));
               var opCount = 0;
               for (var li = 0; li < logEntries.length; li++) {
                 var le = logEntries[li];
                 if (le && le.id) {
-                  var lDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'fee_activity_logs', le.id);
+                  var lDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'fee_activity_logs', le.id);
                   batch.set(lDocRef, JSON.parse(JSON.stringify(le)));
                   opCount++;
                   if (opCount >= 400) {
                     await batch.commit();
-                    batch = window.firestore.writeBatch(window.db);
+                    batch = window.firestore.writeBatch((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db));
                     opCount = 0;
                   }
                 }
@@ -3193,12 +3555,12 @@ window.SchoolApp = {
           var monthTxns = (this._feesYears[yr] || []).filter(function(f) {
             return f.date && String(f.date).startsWith(ymPrefix);
           });
-          var docRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'fees_years', yr, 'months', mo);
+          var docRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'fees_years', yr, 'months', mo);
           await window.firestore.setDoc(docRef, { transactions: monthTxns });
         }
-        if (isSubcoll && window.firestore && window.db) {
+        if (isSubcoll && window.firestore && (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) {
           try {
-            var logDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'fee_activity_logs', deleteLog.id);
+            var logDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'fee_activity_logs', deleteLog.id);
             await window.firestore.setDoc(logDocRef, JSON.parse(JSON.stringify(deleteLog)));
           } catch (logErr) {
             console.warn('[Fees] Failed to write delete fee_activity_log:', logErr);
@@ -3268,8 +3630,8 @@ window.SchoolApp = {
         return inMemData;
       }
       try {
-        if (window.firestore && window.db) {
-          var docRefLegacy = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'exam_marks', termId);
+        if (window.firestore && (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) {
+          var docRefLegacy = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'exam_marks', termId);
           var snapLegacy = await window.firestore.getDoc(docRefLegacy);
           if (snapLegacy && snapLegacy.exists()) {
             var legacySubData = snapLegacy.data() || {};
@@ -3294,8 +3656,8 @@ window.SchoolApp = {
     // Dual-read with per-student merge
     var subData = null;
     try {
-      if (window.firestore && window.db) {
-        var docRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'exam_marks', termId);
+      if (window.firestore && (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) {
+        var docRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'exam_marks', termId);
         var snap = await window.firestore.getDoc(docRef);
         if (snap && snap.exists()) {
           subData = snap.data() || {};
@@ -3370,7 +3732,7 @@ window.SchoolApp = {
     if (this.isRestructured(currentSchoolId)) {
       try {
         if (window.firestore && window.firestore.deleteDoc) {
-          var docRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'exam_marks', termId);
+          var docRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'exam_marks', termId);
           await window.firestore.deleteDoc(docRef);
           console.log('[Exam Marks] Successfully deleted term doc: exam_marks/' + termId);
         }
@@ -3418,7 +3780,7 @@ window.SchoolApp = {
       // Restructured write path -> tenant_data/{schoolId}/exam_marks/{termId}
       if (this.isRestructured(currentSchoolId)) {
         const termCacheKey = currentSchoolId + '_' + termId;
-        const termDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId, 'exam_marks', termId);
+        const termDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'exam_marks', termId);
         console.log('[saveMarks:subcollection] path: exam_marks/' + termId + ' -> [' + classId + '][' + sectionId + '][' + studentId + ']');
 
         // Fast path: if subcollection doc is already known to exist in this session, update directly
@@ -3464,7 +3826,7 @@ window.SchoolApp = {
 
           if (!subSnap || !subSnap.exists()) {
             // First write creating exam_marks/{termId}: seed with root copy first
-            var rootDocRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId);
+            var rootDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId);
             var rootSnap = await window.firestore.getDoc(rootDocRef);
             var rootDocData = rootSnap && rootSnap.exists() ? (rootSnap.data() || {}) : {};
             var rootTermData = (rootDocData.examMarks && rootDocData.examMarks[termId]) || (this.store.examMarks && this.store.examMarks[termId]) || {};
@@ -3496,7 +3858,7 @@ window.SchoolApp = {
       }
 
       // Legacy write path -> tenant_data/{schoolId}
-      const docRef = window.firestore.doc(window.db, 'tenant_data', currentSchoolId);
+      const docRef = window.firestore.doc((typeof this.getDb === 'function' ? this.getDb() : (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db) : window.db)), 'tenant_data', currentSchoolId);
       console.log('[saveMarks:legacy] path: examMarks.' + termId + '.' + classId + '.' + sectionId + '.' + studentId);
 
       try {
@@ -3696,7 +4058,7 @@ window.SchoolApp = {
         var targetSub = sub;
         if (sub === 'shishu-vikash-mandir') targetSub = 'svm';
         var q = window.firestore.query(
-          window.firestore.collection(window.db, 'schools'),
+          window.firestore.collection((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'schools'),
           window.firestore.where('subdomain', '==', targetSub),
           window.firestore.limit(1)
         );
@@ -3708,7 +4070,7 @@ window.SchoolApp = {
           processSchoolsList(schoolsList);
         }, errorHandler);
       } else if (targetSchoolId && window.firestore && window.firestore.doc) {
-        var schoolDocRef = window.firestore.doc(window.db, 'schools', targetSchoolId);
+        var schoolDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'schools', targetSchoolId);
         self.schoolsListenerUnsubscribe = window.firestore.onSnapshot(schoolDocRef, function(docSnap) {
           var schoolsList = [];
           if (docSnap.exists()) {
@@ -3723,7 +4085,7 @@ window.SchoolApp = {
                            (typeof localStorage !== 'undefined' && localStorage.getItem('is_super_admin') === 'true') ||
                            (typeof window !== 'undefined' && window.location && window.location.pathname.includes('super-admin'));
         if (isSuperAdmin) {
-          const schoolsCol = window.firestore.collection(window.db, 'schools');
+          const schoolsCol = window.firestore.collection((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'schools');
           self.schoolsListenerUnsubscribe = window.firestore.onSnapshot(schoolsCol, function(querySnapshot) {
             var schoolsList = [];
             querySnapshot.forEach(function(docSnap) {
@@ -3783,7 +4145,9 @@ window.SchoolApp = {
 
     return new Promise((resolve) => {
       var firstResolveCalled = false;
-      const docRef = window.firestore.doc(window.db, 'tenant_data', schoolId);
+      function _getTenantDocRef() {
+        return window.firestore.doc((self && typeof self.getDb === "function" ? self.getDb() : (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)), 'tenant_data', schoolId);
+      }
 
       var _examsRenderLock = false;
       var _lastExamsRender = 0;
@@ -3832,7 +4196,7 @@ window.SchoolApp = {
           if (!serverReadFn) return;
           try {
             console.warn('[initTenantStore] Streaming snapshot delayed; trying one-shot server fetch for ' + schoolId);
-            var fallbackSnap = await serverReadFn(docRef);
+            var fallbackSnap = await serverReadFn(_getTenantDocRef());
             if (!self.tenantInitialized && !firstResolveCalled) {
               await _hydrateTenantDoc(fallbackSnap, true);
             }
@@ -4249,7 +4613,7 @@ window.SchoolApp = {
 
         _startWatchdogTimers();
 
-        self.tenantListenerUnsubscribe = window.firestore.onSnapshot(docRef, { includeMetadataChanges: true }, async (docSnap) => {
+        self.tenantListenerUnsubscribe = window.firestore.onSnapshot(_getTenantDocRef(), { includeMetadataChanges: true }, async (docSnap) => {
           await _hydrateTenantDoc(docSnap, false);
         }, (error) => {
           console.error("Firestore tenant onSnapshot error:", error);
@@ -4284,8 +4648,8 @@ window.SchoolApp = {
                     return;
                   }
                   await fbUser.getIdToken(true);
-                  if (window.firestore && window.db && typeof window.firestore.getDoc === 'function') {
-                    var saRef = window.firestore.doc(window.db, 'school_access', fbUser.uid);
+                  if (window.firestore && (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db) && typeof window.firestore.getDoc === 'function') {
+                    var saRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'school_access', fbUser.uid);
                     var saSnap = await window.firestore.getDoc(saRef);
                     if (!saSnap || !saSnap.exists() || !saSnap.data() || saSnap.data().schoolId !== schoolId) {
                       if (!self._tenantRetryOutcomeLogged) {
@@ -5562,10 +5926,10 @@ window.SchoolApp = {
     var clearFn = (window.firestore && window.firestore.clearIndexedDbPersistence) || clearIndexedDbPersistence;
 
     // Condition C2: Check and flush pending writes before tearing down persistence
-    if (window.db && typeof waitFn === 'function') {
+    if ((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db) && typeof waitFn === 'function') {
       try {
         await Promise.race([
-          waitFn(window.db),
+          waitFn((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)),
           new Promise(function(_, reject) {
             setTimeout(function() { reject(new Error('FlushTimeout')); }, flushTimeout);
           })
@@ -5580,17 +5944,35 @@ window.SchoolApp = {
       }
     }
 
-    // Pending writes flushed successfully: terminate Firestore & clear IndexedDB persistence
+    // Pending writes flushed successfully: terminate Firestore & clear IndexedDB persistence (only if no sibling tab active)
     try {
-      if (window.db && typeof termFn === 'function') {
-        await termFn(window.db).catch(function() {});
+      var oldDb = this.getDb ? (this && typeof this.getDb === "function" ? this.getDb() : (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) : window.db;
+      if (oldDb && typeof termFn === 'function') {
+        _lastTerminatedDb = oldDb;
+        await Promise.race([
+          termFn(oldDb).catch(function() {}),
+          new Promise(function(resolve) { setTimeout(resolve, 1500); })
+        ]);
         if (typeof clearFn === 'function') {
-          await clearFn(window.db).catch(function() {});
+          var siblingOpen = await hasSiblingActiveTab();
+          if (!siblingOpen) {
+            await clearFn(oldDb).catch(function() {});
+          } else {
+            console.log('[Logout] Sibling tab active; skipping clearIndexedDbPersistence to preserve sibling Firestore client.');
+          }
         }
-        createFirestoreInstance();
+        var freshDb = createFirestoreInstance(oldDb);
+        if (!freshDb || isDbTerminated(freshDb) || freshDb === oldDb) {
+          freshDb = createFirestoreInstance(oldDb);
+        }
+        acquireTabPresenceLock();
       }
     } catch (clearErr) {
       console.warn('[Logout] Error clearing Firestore IndexedDB persistence:', clearErr);
+      try {
+        createFirestoreInstance(_lastTerminatedDb);
+        acquireTabPresenceLock();
+      } catch (_) {}
     }
 
     // SEC-09: Revoke Firebase Auth JWT so the token cannot be reused after logout.
@@ -5615,10 +5997,10 @@ window.SchoolApp = {
       navContainer.innerHTML = this.sidebarNavTemplate;
     }
     
-    // Clear any cached school/tenant data from localStorage (keep theme preference and restore points)
+    // Clear cached school/tenant data from localStorage while preserving theme, restore points, and Firebase multi-tab WebStorage state
     for (var i = localStorage.length - 1; i >= 0; i--) {
       var key = localStorage.key(i);
-      if (key && !key.startsWith('erp_theme_preference') && key !== 'sa_theme' && key !== 'shishuvikash_restore_points') {
+      if (key && !key.startsWith('erp_theme_preference') && key !== 'sa_theme' && key !== 'shishuvikash_restore_points' && !key.startsWith('firestore_') && !key.startsWith('firebase:')) {
         localStorage.removeItem(key);
       }
     }
@@ -9061,9 +9443,9 @@ document.addEventListener('DOMContentLoaded', async function() {
   }
 
   // Condition C: Anchor UID must strictly match auth user UID
-  if (authUser && authUser.uid === sessionAnchorUid && currentSchoolId && window.firestore && window.db) {
+  if (authUser && authUser.uid === sessionAnchorUid && currentSchoolId && window.firestore && (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)) {
     try {
-      const saDocRef = window.firestore.doc(window.db, 'school_access', authUser.uid);
+      const saDocRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'school_access', authUser.uid);
       const saSnap = await window.firestore.getDoc(saDocRef);
       if (saSnap && saSnap.exists() && saSnap.data().schoolId === currentSchoolId) {
         const saData = saSnap.data();
