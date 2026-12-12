@@ -110,7 +110,7 @@ async function loginAdminUI(page) {
 
 (async () => {
   console.log('================================================================');
-  console.log('   v99.4 OFFLINE-DURABILITY GUARD TEST SUITE');
+  console.log('   v100 OFFLINE-DURABILITY GUARD TEST SUITE');
   console.log('================================================================\n');
 
   await seedTenant();

@@ -66,11 +66,12 @@
     }
 
     var isAdmin = SchoolApp.isAdmin();
+    var isImpersonating = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('isImpersonating') === 'true');
 
     // Check if the shell layout is already rendered for the current user role
     var dataContainer = document.getElementById('teachers-data-container');
     var currentRenderedRole = container.getAttribute('data-rendered-role');
-    var userRole = isAdmin ? 'admin' : 'teacher';
+    var userRole = isAdmin ? (isImpersonating ? 'admin-ro' : 'admin') : 'teacher';
 
     if (!dataContainer || currentRenderedRole !== userRole) {
       container.setAttribute('data-rendered-role', userRole);
@@ -82,8 +83,9 @@
       shellHtml += '<h2><span class="material-icons-round">person</span> Teacher Management <span class="badge badge-purple" id="teachers-total-badge">' + totalCount + '</span></h2>';
       shellHtml += '<div class="header-actions">';
       shellHtml += '<button class="btn btn-secondary btn-sm" id="teacher-export-btn"><span class="material-icons-round">download</span> Export</button>';
-      var canAdd = isAdmin && SchoolApp.checkFeatureAccess('teachers');
+      var canAdd = isAdmin && !isImpersonating && SchoolApp.checkFeatureAccess('teachers');
       if (canAdd) {
+        shellHtml += '<button class="btn btn-secondary btn-sm" id="teacher-import-btn"><span class="material-icons-round">upload_file</span> Import from Excel</button>';
         shellHtml += '<button class="btn btn-primary" id="teacher-add-btn"><span class="material-icons-round">add</span> Add Teacher</button>';
       }
       shellHtml += '</div></div>';
@@ -196,6 +198,9 @@
 
     var exportBtn = document.getElementById('teacher-export-btn');
     if (exportBtn) exportBtn.addEventListener('click', function() { exportTeachers(); });
+
+    var importBtn = document.getElementById('teacher-import-btn');
+    if (importBtn) importBtn.addEventListener('click', function() { openTeacherImportModal(); });
   }
 
   function attachDynamicEvents() {
@@ -960,7 +965,10 @@
           if (!resp.ok) throw new Error(resData.error || 'Server error creating teacher.');
           fields.id = resData.teacherId || fields.id;
           fields.password = 'PROTECTED';
-          SchoolApp.store.teachers.push(fields);
+          if (!SchoolApp.store.teachers) SchoolApp.store.teachers = [];
+          if (!SchoolApp.store.teachers.some(function(t) { return t && t.id === fields.id; })) {
+            SchoolApp.store.teachers.push(fields);
+          }
           SchoolApp.showToast('Teacher added successfully via secure server.', 'success');
           SchoolApp.closeModal();
           render();
@@ -1522,6 +1530,926 @@
     var dateStr = new Date().toISOString().split('T')[0];
     SchoolApp.utils.exportToExcel(getFilteredTeachers(), columns, 'teachers_export_' + dateStr + '.xlsx');
   }
+
+  // =========================================================================
+  // BULK IMPORT FROM EXCEL (v100)
+  // =========================================================================
+
+  var TEACHER_IMPORT_MAX_ROWS = 200;
+  var TEACHER_IMPORT_BATCH_SIZE = 10;
+
+  function sanitizeTeacherHeader(h) {
+    return String(h || '')
+      .trim()
+      .toLowerCase()
+      .replace(/\(optional\)/g, '')
+      .replace(/\(required\)/g, '')
+      .replace(/\(mandatory\)/g, '')
+      .replace(/\(10 digits\)/g, '')
+      .replace(/\*/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function parseTeacherFlexibleDate(val) {
+    if (val === undefined || val === null || val === '') return { value: new Date().toISOString().split('T')[0], valid: true };
+    function pad2(n) { n = String(n); return n.length < 2 ? '0' + n : n; }
+    function toISO(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+
+    if (val instanceof Date && !isNaN(val.getTime())) {
+      return { value: toISO(val), valid: true };
+    }
+    if (typeof val === 'number' && isFinite(val) && val > 20000 && val < 70000) {
+      var fromSerial = new Date(Date.UTC(1899, 11, 30) + val * 86400000);
+      if (!isNaN(fromSerial.getTime())) return { value: toISO(fromSerial), valid: true };
+    }
+    var str = String(val).trim();
+    if (!str) return { value: new Date().toISOString().split('T')[0], valid: true };
+
+    var iso = str.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})$/);
+    if (iso) {
+      var m1 = parseInt(iso[2], 10), d1 = parseInt(iso[3], 10);
+      if (m1 >= 1 && m1 <= 12 && d1 >= 1 && d1 <= 31) {
+        return { value: iso[1] + '-' + pad2(m1) + '-' + pad2(d1), valid: true };
+      }
+    }
+    var dmy = str.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/);
+    if (dmy) {
+      var d2 = parseInt(dmy[1], 10), m2 = parseInt(dmy[2], 10);
+      if (m2 >= 1 && m2 <= 12 && d2 >= 1 && d2 <= 31) {
+        return { value: dmy[3] + '-' + pad2(m2) + '-' + pad2(d2), valid: true };
+      }
+    }
+    return { value: new Date().toISOString().split('T')[0], valid: false, raw: str };
+  }
+
+  function normalizeTeacherTenDigitPhone(rawPhone) {
+    if (rawPhone === undefined || rawPhone === null) return '';
+    var cleaned = String(rawPhone).replace(/[\s\-()]/g, '');
+    return /^\d{10}$/.test(cleaned) ? cleaned : '';
+  }
+
+  function normalizeTeacherSubject(rawSub, schoolSubjects) {
+    var clean = String(rawSub || '').trim();
+    if (!clean) return { value: '', matched: true };
+    var subs = Array.isArray(schoolSubjects) ? schoolSubjects : [];
+    var findInSchool = function(candidate) {
+      var target = String(candidate).trim().toLowerCase();
+      return subs.find(function(s) { return String(s).trim().toLowerCase() === target; }) || null;
+    };
+
+    var direct = findInSchool(clean);
+    if (direct) return { value: direct, matched: true };
+
+    var SHORTHAND_MAP = {
+      'maths': ['Mathematics', 'Maths'],
+      'math': ['Mathematics', 'Maths'],
+      'sst': ['Social Science', 'Social Studies'],
+      's.st': ['Social Science', 'Social Studies'],
+      's.st.': ['Social Science', 'Social Studies'],
+      'social studies': ['Social Science', 'Social Studies'],
+      'social science': ['Social Science', 'Social Studies'],
+      'computer': ['Computer Science', 'Computer'],
+      'comp': ['Computer Science', 'Computer'],
+      'cs': ['Computer Science'],
+      'evs': ['EVS', 'Environmental Studies'],
+      'drawing': ['Art', 'Drawing'],
+      'art': ['Art', 'Drawing'],
+      'eng': ['English'],
+      'sci': ['Science'],
+      'hin': ['Hindi']
+    };
+
+    var aliases = SHORTHAND_MAP[clean.toLowerCase()];
+    if (aliases) {
+      for (var i = 0; i < aliases.length; i++) {
+        var found = findInSchool(aliases[i]);
+        if (found) return { value: found, matched: true };
+      }
+    }
+    return { value: clean, matched: false };
+  }
+
+  function getConfiguredSectionsForClass(clsName, rawSections) {
+    if (Array.isArray(rawSections)) {
+      return rawSections.length > 0 ? rawSections.map(function(s) { return String(s).trim(); }).filter(Boolean) : ['A'];
+    }
+    if (rawSections && typeof rawSections === 'object') {
+      var arr = rawSections[clsName];
+      if (!arr) {
+        var key = Object.keys(rawSections).find(function(k) { return k.toLowerCase().trim() === String(clsName).toLowerCase().trim(); });
+        arr = key ? rawSections[key] : null;
+      }
+      if (Array.isArray(arr) && arr.length > 0) {
+        return arr.map(function(s) { return String(s).trim(); }).filter(Boolean);
+      }
+    }
+    return ['A'];
+  }
+
+  function resolveConfiguredClass(rawClass, configuredClasses) {
+    var clean = String(rawClass || '').trim();
+    if (!clean || !Array.isArray(configuredClasses) || configuredClasses.length === 0) return null;
+    var strClasses = configuredClasses.map(function(c) { return String(c).trim(); });
+
+    var exact = strClasses.find(function(c) { return c.toLowerCase() === clean.toLowerCase(); });
+    if (exact) return exact;
+
+    var stripped = clean.replace(/^class\s*/i, '').replace(/^std\.?\s*/i, '').replace(/^grade\s*/i, '').trim();
+    var strippedMatch = strClasses.find(function(c) { return c.toLowerCase() === stripped.toLowerCase(); });
+    if (strippedMatch) return strippedMatch;
+
+    var withPrefix = 'Class ' + stripped;
+    var prefixMatch = strClasses.find(function(c) { return c.toLowerCase() === withPrefix.toLowerCase(); });
+    if (prefixMatch) return prefixMatch;
+
+    var ROMAN = { i:'1', ii:'2', iii:'3', iv:'4', v:'5', vi:'6', vii:'7', viii:'8', ix:'9', x:'10', xi:'11', xii:'12' };
+    var arabic = ROMAN[stripped.toLowerCase()];
+    if (arabic) {
+      var rMatch = strClasses.find(function(c) { return c.toLowerCase() === ('class ' + arabic) || c.toLowerCase() === arabic; });
+      if (rMatch) return rMatch;
+    }
+    return null;
+  }
+
+  function resolveClassAndSections(rawToken, configuredClasses, rawSections, requireExplicitSection) {
+    var token = String(rawToken || '').trim();
+    if (!token) return { ok: false, reason: 'Empty class specification' };
+
+    // 1. Check if token itself resolves directly as a configured class (e.g. "Pre-Nursery", "Class 5")
+    var directClass = resolveConfiguredClass(token, configuredClasses);
+    if (directClass && !requireExplicitSection) {
+      return { ok: true, className: directClass, sections: getConfiguredSectionsForClass(directClass, rawSections) };
+    }
+
+    // 2. Try splitting Class-Section (e.g. "Class 2-A", "2-A", "Nursery-B", "Class 2 A")
+    var splitMatch = token.match(/^(.+?)\s*[-\/\s]\s*([A-Za-z0-9]{1,3})$/);
+    if (splitMatch) {
+      var clsPart = resolveConfiguredClass(splitMatch[1].trim(), configuredClasses);
+      var secPart = splitMatch[2].trim();
+      if (clsPart) {
+        var allowedSecs = getConfiguredSectionsForClass(clsPart, rawSections);
+        var matchedSec = allowedSecs.find(function(s) { return s.toLowerCase() === secPart.toLowerCase(); });
+        if (matchedSec) {
+          return { ok: true, className: clsPart, sections: [matchedSec] };
+        }
+        return { ok: false, reason: 'Section "' + secPart + '" not found in ' + clsPart };
+      }
+    }
+
+    if (directClass) {
+      return { ok: true, className: directClass, sections: getConfiguredSectionsForClass(directClass, rawSections) };
+    }
+    return { ok: false, reason: 'Class not found in settings: "' + token + '"' };
+  }
+
+  function buildTemplateWorkbook(settings) {
+    settings = settings || (SchoolApp.store && SchoolApp.store.settings) || {};
+    var classes = (settings.classes && settings.classes.length > 0) ? settings.classes : ['Class 1', 'Class 2'];
+    var rawSections = settings.sections || ['A'];
+    var schoolSubjects = getSubjects();
+    var defs = (settings.customFieldDefinitions && settings.customFieldDefinitions.teacher) || [];
+    var activeDefs = defs.filter(function(d) { return d && d.status !== 'archived'; })
+                         .sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
+
+    var cls1 = String(classes[0] || 'Class 1');
+    var cls2 = String(classes[1] || cls1);
+    var sec1 = getConfiguredSectionsForClass(cls1, rawSections)[0] || 'A';
+    var sub1 = String(schoolSubjects[0] || 'English');
+    var sub2 = String(schoolSubjects[1] || sub1);
+    var sampleMapping = (cls2 !== cls1)
+      ? (cls1 + ': ' + sub1 + ', ' + sub2 + ' | ' + cls2 + ': ' + sub1)
+      : (cls1 + ': ' + sub1 + ', ' + sub2);
+
+    var headers = [
+      'First Name*',
+      'Last Name',
+      'Email*',
+      'Phone*',
+      'Subjects',
+      'Qualification*',
+      'Class-Subject Mapping',
+      'Class Teacher Of',
+      'Joining Date',
+      'Status'
+    ];
+    activeDefs.forEach(function(d) {
+      headers.push(d.label + (d.required ? '*' : ''));
+    });
+
+    var exampleRow = [
+      'Anjali',
+      'Verma',
+      'anjali.verma@example.com',
+      '9876543210',
+      sub1 + ', ' + sub2,
+      'M.Sc, B.Ed',
+      sampleMapping,
+      cls1 + '-' + sec1,
+      '01-04-2026',
+      'Active'
+    ];
+    activeDefs.forEach(function() { exampleRow.push(''); });
+
+    var wsTeachers = XLSX.utils.aoa_to_sheet([headers, exampleRow]);
+    wsTeachers['!cols'] = headers.map(function(h) { return { wch: Math.max(String(h).length + 4, 22) }; });
+
+    var instrRows = [
+      ['Pitthu Teacher Bulk Import — Instructions'],
+      [''],
+      ['Column', 'Required', 'Format / Rules'],
+      ['First Name*', 'Yes', 'Teacher first name'],
+      ['Last Name', 'No', 'Teacher last name'],
+      ['Email*', 'Yes', 'Valid unique email (used as login username)'],
+      ['Phone*', 'Yes', '10-digit mobile number (unique per school)'],
+      ['Subjects', 'No', 'Comma-separated subjects, e.g. ' + sub1 + ', ' + sub2],
+      ['Qualification*', 'Yes', 'e.g. M.Sc, B.Ed'],
+      ['Class-Subject Mapping', 'No', 'Format: "' + cls1 + ': ' + sub1 + ', ' + sub2 + ' | ' + cls2 + ': ' + sub1 + '"'],
+      ['Class Teacher Of', 'No', 'Format: "' + cls1 + '-' + sec1 + '" (skipped if slot is already taken)'],
+      ['Joining Date', 'No', 'DD-MM-YYYY (or YYYY-MM-DD); defaults to today if blank'],
+      ['Status', 'No', 'Active or Inactive (defaults to Active)'],
+      ['Password', 'Auto', 'Generated securely on the server per teacher — download the Login Sheet after import'],
+      ['Limits', 'Note', 'Max 200 rows per file. Existing teachers are never modified or deleted.'],
+      ['Subject Shorthands', 'Note', 'Maths -> Mathematics, SST -> Social Science, Computer -> Computer Science, EVS -> EVS, Drawing -> Art'],
+      [''],
+      ['Configured Classes & Sections (This School)'],
+      ['Class Name', 'Sections']
+    ];
+    classes.forEach(function(c) {
+      instrRows.push([String(c), getConfiguredSectionsForClass(String(c), rawSections).join(', ')]);
+    });
+    instrRows.push(['']);
+    instrRows.push(['Configured Subjects (This School)']);
+    schoolSubjects.forEach(function(s) {
+      instrRows.push([String(s)]);
+    });
+    if (activeDefs.length > 0) {
+      instrRows.push(['']);
+      instrRows.push(['Teacher Custom Fields']);
+      activeDefs.forEach(function(d) {
+        instrRows.push([d.label, d.required ? 'Required' : 'Optional', d.type || 'text']);
+      });
+    }
+
+    var wsInstr = XLSX.utils.aoa_to_sheet(instrRows);
+    wsInstr['!cols'] = [{ wch: 28 }, { wch: 20 }, { wch: 64 }];
+
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, wsTeachers, 'Teachers');
+    XLSX.utils.book_append_sheet(wb, wsInstr, 'Instructions');
+    return wb;
+  }
+
+  function downloadTeacherTemplate() {
+    if (typeof XLSX === 'undefined') {
+      SchoolApp.showToast('Excel library is not loaded. Cannot build template.', 'error');
+      return;
+    }
+    var wb = buildTemplateWorkbook(SchoolApp.store && SchoolApp.store.settings);
+    XLSX.writeFile(wb, 'teacher_import_template.xlsx');
+    SchoolApp.showToast('Teacher import template downloaded.', 'success');
+  }
+
+  function evaluateTeacherImportRows(rawRows, settings, existingTeachers) {
+    settings = settings || (SchoolApp.store && SchoolApp.store.settings) || {};
+    existingTeachers = Array.isArray(existingTeachers) ? existingTeachers : ((SchoolApp.store && SchoolApp.store.teachers) || []);
+    var configuredClasses = settings.classes || [];
+    var rawSections = settings.sections || ['A'];
+    var schoolSubjects = getSubjects();
+    var defs = (settings.customFieldDefinitions && settings.customFieldDefinitions.teacher) || [];
+    var activeDefs = defs.filter(function(d) { return d && d.status !== 'archived'; });
+
+    var existingEmails = new Set();
+    var existingPhones = new Set();
+    var existingCTSlots = new Map();
+    existingTeachers.forEach(function(t) {
+      if (!t) return;
+      if (t.email) existingEmails.add(String(t.email).trim().toLowerCase());
+      var p10 = normalizeTeacherTenDigitPhone(t.phone);
+      if (p10) existingPhones.add(p10);
+      (t.classTeacherOf || []).forEach(function(ct) {
+        if (ct && ct.class) {
+          var slotKey = String(ct.class).trim().toLowerCase() + '::' + String(ct.section || 'A').trim().toLowerCase();
+          existingCTSlots.set(slotKey, ((t.firstName || '') + ' ' + (t.lastName || '')).trim() || t.email || 'Existing teacher');
+        }
+      });
+    });
+
+    var seenFileEmails = new Set();
+    var seenFilePhones = new Set();
+    var seenFileCTSlots = new Map();
+    var emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    var evaluatedRows = [];
+    var importableRows = [];
+    var readyCount = 0;
+    var warningCount = 0;
+    var errorCount = 0;
+
+    (rawRows || []).forEach(function(row, idx) {
+      var rowNumber = idx + 2; // 1-based sheet row assuming header at row 1
+      var normMap = {};
+      Object.keys(row || {}).forEach(function(k) {
+        normMap[sanitizeTeacherHeader(k)] = row[k];
+      });
+      var pick = function(keys) {
+        for (var i = 0; i < keys.length; i++) {
+          if (normMap[keys[i]] !== undefined && String(normMap[keys[i]]).trim() !== '') {
+            return String(normMap[keys[i]]).trim();
+          }
+        }
+        return '';
+      };
+
+      var firstName = pick(['first name', 'firstname']);
+      var lastName = pick(['last name', 'lastname']);
+      var email = pick(['email', 'email address', 'login email']);
+      var normEmail = email.toLowerCase();
+      var rawPhone = pick(['phone', 'phone number', 'mobile']);
+      var phone = normalizeTeacherTenDigitPhone(rawPhone);
+      var rawSubjects = pick(['subjects', 'subject', 'subjects taught']);
+      var qualification = pick(['qualification', 'qualifications']);
+      var rawMapping = pick(['class-subject mapping', 'class subject mapping', 'mapping']);
+      var rawClassTeacherOf = pick(['class teacher of', 'class teacher']);
+      var rawJoiningDate = normMap['joining date'] !== undefined ? normMap['joining date'] : (normMap['joiningdate'] !== undefined ? normMap['joiningdate'] : '');
+      var rawStatus = pick(['status']);
+
+      var errors = [];
+      var warnings = [];
+
+      if (!firstName) errors.push('Missing required First Name');
+      if (!email) errors.push('Missing required Email');
+      else if (!emailRegex.test(email)) errors.push('Invalid email "' + email + '"');
+      else if (existingEmails.has(normEmail)) errors.push('Email "' + email + '" already exists in this school');
+      else if (seenFileEmails.has(normEmail)) errors.push('Duplicate email "' + email + '" inside file');
+
+      if (!rawPhone) errors.push('Missing required Phone');
+      else if (!phone) errors.push('Phone "' + rawPhone + '" must be 10 digits');
+      else if (existingPhones.has(phone)) errors.push('Phone "' + phone + '" already exists in this school');
+      else if (seenFilePhones.has(phone)) errors.push('Duplicate phone "' + phone + '" inside file');
+
+      if (!qualification) errors.push('Missing required Qualification');
+
+      // Custom fields
+      var customFieldValues = {};
+      activeDefs.forEach(function(def) {
+        var val = pick([sanitizeTeacherHeader(def.label), String(def.fieldId || '').toLowerCase()]);
+        customFieldValues[def.fieldId] = val;
+        if (def.required && !val) errors.push('Missing required custom field "' + def.label + '"');
+        if (val) {
+          if (def.type === 'phone' && !/^\d{10}$/.test(val.replace(/[\s\-()]/g, ''))) errors.push('Custom field "' + def.label + '" must be 10 digits');
+          if (def.type === 'email' && !emailRegex.test(val)) errors.push('Custom field "' + def.label + '" must be a valid email');
+        }
+      });
+
+      // Normalize Subjects column
+      var subjectSet = new Set();
+      if (rawSubjects) {
+        rawSubjects.split(',').forEach(function(part) {
+          var s = part.trim();
+          if (!s) return;
+          var ns = normalizeTeacherSubject(s, schoolSubjects);
+          subjectSet.add(ns.value);
+          if (!ns.matched) warnings.push('Unknown subject kept as given: "' + s + '"');
+        });
+      }
+
+      // Normalize Class-Subject Mapping ("Class 5: English, Maths | Class 6: English")
+      var assignedClassesMap = new Map();
+      var subjectTeacherOf = [];
+      if (rawMapping) {
+        rawMapping.split('|').forEach(function(segment) {
+          var seg = segment.trim();
+          if (!seg) return;
+          var colonIdx = seg.indexOf(':');
+          var clsToken = colonIdx !== -1 ? seg.slice(0, colonIdx).trim() : seg;
+          var subsToken = colonIdx !== -1 ? seg.slice(colonIdx + 1).trim() : '';
+
+          var resolved = resolveClassAndSections(clsToken, configuredClasses, rawSections, false);
+          if (!resolved.ok) {
+            warnings.push(resolved.reason + ' (mapping skipped)');
+            return;
+          }
+          resolved.sections.forEach(function(sec) {
+            assignedClassesMap.set(resolved.className + '::' + sec, { class: resolved.className, section: sec });
+          });
+
+          if (subsToken) {
+            subsToken.split(',').forEach(function(subRaw) {
+              var s = subRaw.trim();
+              if (!s) return;
+              var ns = normalizeTeacherSubject(s, schoolSubjects);
+              subjectSet.add(ns.value);
+              if (!ns.matched) warnings.push('Unknown subject kept as given: "' + s + '"');
+              resolved.sections.forEach(function(sec) {
+                subjectTeacherOf.push({ class: resolved.className, section: sec, subject: ns.value });
+              });
+            });
+          }
+        });
+      }
+
+      // Normalize Class Teacher Of ("Class 2-A")
+      var classTeacherOf = [];
+      if (rawClassTeacherOf) {
+        rawClassTeacherOf.split(/[,|]/).forEach(function(ctPart) {
+          var ctStr = ctPart.trim();
+          if (!ctStr) return;
+          var resolvedCT = resolveClassAndSections(ctStr, configuredClasses, rawSections, true);
+          if (!resolvedCT.ok) {
+            warnings.push('Class Teacher "' + ctStr + '": ' + resolvedCT.reason + ' (skipped)');
+            return;
+          }
+          resolvedCT.sections.forEach(function(sec) {
+            var slotKey = resolvedCT.className.toLowerCase() + '::' + sec.toLowerCase();
+            if (existingCTSlots.has(slotKey)) {
+              warnings.push('Class Teacher slot already taken for ' + resolvedCT.className + '-' + sec + ' by ' + existingCTSlots.get(slotKey) + ' (skipped)');
+              return;
+            }
+            if (seenFileCTSlots.has(slotKey)) {
+              warnings.push('Class Teacher slot already assigned in file for ' + resolvedCT.className + '-' + sec + ' (skipped)');
+              return;
+            }
+            if (errors.length === 0) seenFileCTSlots.set(slotKey, firstName + (lastName ? ' ' + lastName : ''));
+            classTeacherOf.push({ class: resolvedCT.className, section: sec });
+            assignedClassesMap.set(resolvedCT.className + '::' + sec, { class: resolvedCT.className, section: sec });
+          });
+        });
+      }
+
+      // Deduplicate warnings cleanly
+      warnings = Array.from(new Set(warnings));
+
+      var parsedDate = parseTeacherFlexibleDate(rawJoiningDate);
+      if (!parsedDate.valid) warnings.push('Invalid Joining Date "' + parsedDate.raw + '" — defaulted to today');
+
+      var statusNorm = 'Active';
+      if (rawStatus) {
+        if (rawStatus.toLowerCase() === 'active') statusNorm = 'Active';
+        else if (rawStatus.toLowerCase() === 'inactive') statusNorm = 'Inactive';
+        else warnings.push('Unknown Status "' + rawStatus + '" — defaulted to Active');
+      }
+
+      if (errors.length === 0) {
+        if (normEmail) seenFileEmails.add(normEmail);
+        if (phone) seenFilePhones.add(phone);
+      }
+
+      var rowStatus = errors.length > 0 ? 'error' : (warnings.length > 0 ? 'warning' : 'ready');
+      if (rowStatus === 'error') errorCount++;
+      else if (rowStatus === 'warning') warningCount++;
+      else readyCount++;
+
+      var teacherPayload = {
+        _rowNumber: rowNumber,
+        firstName: firstName,
+        lastName: lastName,
+        email: email,
+        phone: phone || rawPhone,
+        subject: Array.from(subjectSet).join(', '),
+        qualification: qualification,
+        joiningDate: parsedDate.value,
+        status: statusNorm,
+        assignedClasses: Array.from(assignedClassesMap.values()),
+        classTeacherOf: classTeacherOf,
+        subjectTeacherOf: subjectTeacherOf,
+        customFields: customFieldValues
+      };
+
+      var evalEntry = {
+        rowNumber: rowNumber,
+        name: (firstName + ' ' + lastName).trim() || '(unnamed)',
+        email: email,
+        phone: phone || rawPhone,
+        subjects: teacherPayload.subject,
+        mappingSummary: teacherPayload.assignedClasses.map(function(a) { return a.class + '-' + a.section; }).join(', ') || '—',
+        classTeacherSummary: teacherPayload.classTeacherOf.map(function(c) { return c.class + '-' + c.section; }).join(', ') || '—',
+        status: rowStatus,
+        errors: errors,
+        warnings: warnings,
+        reasonsText: errors.concat(warnings).join('; ') || 'OK',
+        payload: teacherPayload
+      };
+
+      evaluatedRows.push(evalEntry);
+      if (rowStatus !== 'error') {
+        importableRows.push(teacherPayload);
+      }
+    });
+
+    return {
+      evaluatedRows: evaluatedRows,
+      importableRows: importableRows,
+      readyCount: readyCount,
+      warningCount: warningCount,
+      errorCount: errorCount,
+      totalRows: evaluatedRows.length
+    };
+  }
+
+  function downloadErrorReport(evalResult) {
+    if (typeof XLSX === 'undefined') return;
+    var issueRows = (evalResult.evaluatedRows || []).filter(function(r) { return r.status !== 'ready'; });
+    if (issueRows.length === 0) {
+      SchoolApp.showToast('No errors or warnings to download.', 'info');
+      return;
+    }
+    var exportData = issueRows.map(function(r) {
+      return {
+        rowNumber: r.rowNumber,
+        name: r.name,
+        email: r.email,
+        phone: r.phone,
+        status: r.status === 'error' ? 'Error (Skipped)' : 'Warning (Imported)',
+        reasons: r.reasonsText
+      };
+    });
+    var cols = [
+      { header: 'Row #', key: 'rowNumber' },
+      { header: 'Name', key: 'name' },
+      { header: 'Email', key: 'email' },
+      { header: 'Phone', key: 'phone' },
+      { header: 'Status', key: 'status' },
+      { header: 'Details', key: 'reasons' }
+    ];
+    SchoolApp.utils.exportToExcel(exportData, cols, 'teacher_import_errors_' + new Date().toISOString().split('T')[0] + '.xlsx');
+  }
+
+  function downloadLoginSheet(createdList) {
+    if (typeof XLSX === 'undefined' || !Array.isArray(createdList) || createdList.length === 0) return;
+    var rows = createdList.map(function(c) {
+      return {
+        name: c.name,
+        username: c.username,
+        tempPassword: c.tempPassword
+      };
+    });
+    var cols = [
+      { header: 'Name', key: 'name' },
+      { header: 'Username', key: 'username' },
+      { header: 'Temporary Password', key: 'tempPassword' }
+    ];
+    SchoolApp.utils.exportToExcel(rows, cols, 'teacher_login_sheet_' + new Date().toISOString().split('T')[0] + '.xlsx');
+  }
+
+  async function executeTeacherImportBatches(evalResult, progressCallback) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      SchoolApp.showToast('No internet — import needs a connection. Nothing was saved.', 'error');
+      return { blockedOffline: true };
+    }
+    var rowsToImport = (evalResult && evalResult.importableRows) ? evalResult.importableRows : [];
+    if (rowsToImport.length === 0) return { created: [], skipped: [], failed: [] };
+
+    var schoolId = (SchoolApp.store && SchoolApp.store.currentSchoolId) || 'default';
+    var isImpersonating = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('isImpersonating') === 'true');
+    if (isImpersonating || !SchoolApp.isAdmin()) {
+      SchoolApp.showToast('Only an active school admin can import teachers.', 'error');
+      return { unauthorized: true };
+    }
+
+    var idToken = await SchoolApp.getFreshAuthToken();
+    var allCreated = [];
+    var allSkipped = [];
+    var allFailed = [];
+    var customFieldQueue = [];
+    var totalBatches = Math.ceil(rowsToImport.length / TEACHER_IMPORT_BATCH_SIZE);
+
+    for (var b = 0; b < totalBatches; b++) {
+      var slice = rowsToImport.slice(b * TEACHER_IMPORT_BATCH_SIZE, (b + 1) * TEACHER_IMPORT_BATCH_SIZE);
+      if (progressCallback) progressCallback(b + 1, totalBatches, allCreated.length + allSkipped.length + allFailed.length, rowsToImport.length);
+
+      try {
+        var batchPayload = slice.map(function(item) {
+          var copy = Object.assign({}, item);
+          delete copy.customFields;
+          return copy;
+        });
+
+        var resp = await fetch('/api/manage-credentials', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            idToken: idToken,
+            schoolId: schoolId,
+            action: 'bulk-add-teachers',
+            isImpersonating: isImpersonating,
+            teachers: batchPayload
+          })
+        });
+        var data = await resp.json().catch(function() { return {}; });
+        if (!resp.ok || !data.success) {
+          var batchErrMsg = (data && data.error) ? data.error : ('HTTP ' + resp.status);
+          slice.forEach(function(item) {
+            allFailed.push({ rowNumber: item._rowNumber, email: item.email, name: (item.firstName + ' ' + item.lastName).trim(), reason: batchErrMsg });
+          });
+          continue;
+        }
+
+        var createdItems = Array.isArray(data.created) ? data.created : [];
+        createdItems.forEach(function(ci) {
+          allCreated.push(ci);
+          if (ci && ci.teacher) {
+            if (!SchoolApp.store.teachers) SchoolApp.store.teachers = [];
+            var existIdx = SchoolApp.store.teachers.findIndex(function(t) { return t && t.id === ci.teacher.id; });
+            if (existIdx === -1) {
+              SchoolApp.store.teachers.push(ci.teacher);
+            } else {
+              SchoolApp.store.teachers[existIdx] = ci.teacher;
+            }
+            var origItem = slice.find(function(s) { return s._rowNumber === ci.rowNumber; });
+            if (origItem && origItem.customFields && Object.values(origItem.customFields).some(Boolean)) {
+              customFieldQueue.push({ teacher: ci.teacher, customFields: origItem.customFields });
+            }
+          }
+        });
+        if (Array.isArray(data.skipped)) allSkipped = allSkipped.concat(data.skipped);
+        if (Array.isArray(data.failed)) allFailed = allFailed.concat(data.failed);
+      } catch (batchErr) {
+        slice.forEach(function(item) {
+          allFailed.push({ rowNumber: item._rowNumber, email: item.email, name: (item.firstName + ' ' + item.lastName).trim(), reason: batchErr.message || 'Network error' });
+        });
+      }
+    }
+
+    if (progressCallback) progressCallback(totalBatches, totalBatches, rowsToImport.length, rowsToImport.length);
+
+    // Persist optional custom field profiles cleanly if populated
+    for (var cfIdx = 0; cfIdx < customFieldQueue.length; cfIdx++) {
+      try {
+        await TeacherProfileService.saveTeacherWithProfile(
+          schoolId,
+          customFieldQueue[cfIdx].teacher,
+          customFieldQueue[cfIdx].customFields,
+          null
+        );
+      } catch (cfErr) {
+        console.warn('[Teacher Import] Custom field profile save warning:', cfErr);
+      }
+    }
+
+    // Write one audit/activity entry and serialize through SchoolApp.save (v2 + legacy compatible)
+    if (allCreated.length > 0) {
+      if (Array.isArray(SchoolApp.store.teachers)) {
+        var seenTeacherIds = new Set();
+        SchoolApp.store.teachers = SchoolApp.store.teachers.filter(function(t) {
+          if (!t || !t.id) return false;
+          if (seenTeacherIds.has(t.id)) return false;
+          seenTeacherIds.add(t.id);
+          return true;
+        });
+      }
+      var adminLabel = (SchoolApp.currentUser && (SchoolApp.currentUser.email || SchoolApp.currentUser.username || SchoolApp.currentUser.firstName)) || 'Admin';
+      var auditMsg = 'Bulk import: ' + allCreated.length + ' teachers by ' + adminLabel;
+      var auditNotif = {
+        id: SchoolApp.generateId(),
+        message: auditMsg,
+        type: 'success',
+        category: 'teacher_import',
+        timestamp: new Date().toISOString(),
+        read: false
+      };
+      if (!Array.isArray(SchoolApp.store.notifications)) SchoolApp.store.notifications = [];
+      SchoolApp.store.notifications.unshift(auditNotif);
+      if (SchoolApp.store.notifications.length > 50) {
+        SchoolApp.store.notifications = SchoolApp.store.notifications.slice(0, 50);
+      }
+      if (typeof SchoolApp.updateNotificationBadge === 'function') SchoolApp.updateNotificationBadge();
+      try {
+        var writeAuditFn = async function() {
+          var fs = window.firestore;
+          var db = (typeof SchoolApp.getDb === 'function') ? SchoolApp.getDb() : window.db;
+          if (!fs || !db) return;
+          var isV2 = (typeof SchoolApp.isStorageVersion2 === 'function') && SchoolApp.isStorageVersion2(schoolId);
+          if (isV2 && typeof fs.setDoc === 'function') {
+            var notifRef = fs.doc(db, 'tenant_data', schoolId, 'notifications', auditNotif.id);
+            await fs.setDoc(notifRef, auditNotif, { merge: true });
+            if (SchoolApp._serverNotificationsMap && typeof SchoolApp._serverNotificationsMap.set === 'function') {
+              SchoolApp._serverNotificationsMap.set(auditNotif.id, JSON.parse(JSON.stringify(auditNotif)));
+            }
+          } else if (typeof fs.updateDoc === 'function') {
+            var rootRef = fs.doc(db, 'tenant_data', schoolId);
+            await fs.updateDoc(rootRef, { notifications: JSON.parse(JSON.stringify(SchoolApp.store.notifications)) });
+          }
+        };
+        // Serialize with SchoolApp.save queue without touching students/fees/attendance/settings
+        if (SchoolApp._saveQueue && typeof SchoolApp._saveQueue.then === 'function') {
+          SchoolApp._pendingSaveCount = (SchoolApp._pendingSaveCount || 0) + 1;
+          var queuedAudit = SchoolApp._saveQueue.then(writeAuditFn, writeAuditFn).finally(function() {
+            SchoolApp._pendingSaveCount = Math.max(0, (SchoolApp._pendingSaveCount || 1) - 1);
+          });
+          SchoolApp._saveQueue = queuedAudit.catch(function() {});
+          await queuedAudit;
+        } else {
+          await writeAuditFn();
+        }
+      } catch (saveErr) {
+        console.warn('[Teacher Import] Post-import audit save warning:', saveErr);
+      }
+    }
+
+    render();
+    return { created: allCreated, skipped: allSkipped, failed: allFailed };
+  }
+
+  function showTeacherImportResultModal(result, clientSkippedCount) {
+    var created = result.created || [];
+    var skipped = result.skipped || [];
+    var failed = result.failed || [];
+    var totalSkipped = (clientSkippedCount || 0) + skipped.length;
+
+    var html = '<div id="teacher-import-result-panel" style="display:flex; flex-direction:column; gap:14px;">';
+    html += '<div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:10px;">';
+    html += '  <div style="background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.3); border-radius:8px; padding:12px; text-align:center;"><div style="font-size:22px; font-weight:700; color:#10B981;">' + created.length + '</div><div style="font-size:12px; color:var(--text-secondary);">Created</div></div>';
+    html += '  <div style="background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.3); border-radius:8px; padding:12px; text-align:center;"><div style="font-size:22px; font-weight:700; color:#F59E0B;">' + totalSkipped + '</div><div style="font-size:12px; color:var(--text-secondary);">Skipped</div></div>';
+    html += '  <div style="background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); border-radius:8px; padding:12px; text-align:center;"><div style="font-size:22px; font-weight:700; color:#EF4444;">' + failed.length + '</div><div style="font-size:12px; color:var(--text-secondary);">Failed</div></div>';
+    html += '</div>';
+
+    if (created.length > 0) {
+      html += '<div style="background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); border-radius:8px; padding:10px 14px; font-size:13px; color:#F59E0B; display:flex; align-items:center; gap:8px;">';
+      html += '  <span class="material-icons-round" style="font-size:18px;">lock</span>';
+      html += '  <span><strong>Security Notice:</strong> Share each password privately. Ask teachers to change it after first login. Temporary passwords are shown here once and cannot be retrieved later.</span>';
+      html += '</div>';
+
+      html += '<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">';
+      html += '  <strong style="font-size:13px;">Generated Login Credentials (' + created.length + ')</strong>';
+      html += '  <button type="button" class="btn btn-primary btn-sm" id="teacher-download-logins-btn"><span class="material-icons-round" style="font-size:16px;">download</span> Download Login Sheet (.xlsx)</button>';
+      html += '</div>';
+
+      html += '<div class="table-container" style="max-height:240px; overflow-y:auto;"><table class="data-table" style="font-size:12px; width:100%;"><thead><tr><th>Name</th><th>Username (Email)</th><th>Temporary Password</th></tr></thead><tbody>';
+      created.forEach(function(c, i) {
+        html += '<tr>';
+        html += '<td>' + SchoolApp.escapeHTML(c.name) + '</td>';
+        html += '<td><code>' + SchoolApp.escapeHTML(c.username) + '</code></td>';
+        html += '<td><span class="import-pwd-mask" data-idx="' + i + '" style="font-family:monospace; filter:blur(4px); cursor:pointer;" title="Click to reveal">' + SchoolApp.escapeHTML(c.tempPassword) + '</span></td>';
+        html += '</tr>';
+      });
+      html += '</tbody></table></div>';
+    }
+
+    var issues = skipped.concat(failed);
+    if (issues.length > 0) {
+      html += '<div style="border:1px solid var(--border-color); border-radius:8px; padding:10px; max-height:150px; overflow-y:auto;">';
+      html += '<div style="font-weight:600; font-size:12px; margin-bottom:6px; color:#EF4444;">Server Skipped / Failed Rows:</div>';
+      issues.forEach(function(it) {
+        html += '<div style="font-size:12px; color:var(--text-secondary); margin-bottom:3px;">Row ' + (it.rowNumber || '?') + ' (' + SchoolApp.escapeHTML(it.email || it.name || '') + '): ' + SchoolApp.escapeHTML(it.reason || 'Error') + '</div>';
+      });
+      html += '</div>';
+    }
+
+    html += '</div>';
+    var footerHTML = '<button type="button" class="btn btn-secondary" onclick="SchoolApp.closeModal()">Close</button>';
+    SchoolApp.showModal('Teacher Import Complete', html, footerHTML);
+
+    var dlBtn = document.getElementById('teacher-download-logins-btn');
+    if (dlBtn) {
+      dlBtn.addEventListener('click', function() { downloadLoginSheet(created); });
+    }
+    document.querySelectorAll('.import-pwd-mask').forEach(function(el) {
+      el.addEventListener('click', function() {
+        this.style.filter = (this.style.filter === 'none') ? 'blur(4px)' : 'none';
+      });
+    });
+  }
+
+  function showTeacherImportPreviewModal(fileName, evalResult) {
+    var html = '<div id="teacher-import-preview-panel" style="display:flex; flex-direction:column; gap:14px;">';
+    html += '<div id="teacher-import-summary-line" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; padding:10px 14px; border-radius:8px; background:var(--bg-glass); border:1px solid var(--border-color);">';
+    html += '  <span style="font-size:13px;"><strong>' + evalResult.readyCount + ' ready, ' + evalResult.warningCount + ' with warnings, ' + evalResult.errorCount + ' will be skipped</strong> <span style="color:var(--text-muted);">(' + evalResult.totalRows + ' rows parsed from ' + SchoolApp.escapeHTML(fileName) + ')</span></span>';
+    if (evalResult.warningCount > 0 || evalResult.errorCount > 0) {
+      html += '  <button type="button" class="btn btn-secondary btn-sm" id="teacher-import-error-report-btn"><span class="material-icons-round" style="font-size:16px;">download</span> Download Error Report (.xlsx)</button>';
+    }
+    html += '</div>';
+
+    html += '<div class="table-container" style="max-height:320px; overflow-y:auto;"><table class="data-table" style="font-size:12px; width:100%;">';
+    html += '<thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Phone</th><th>Classes</th><th>Status</th><th>Notes</th></tr></thead><tbody>';
+    evalResult.evaluatedRows.forEach(function(r) {
+      var badge = r.status === 'ready'
+        ? '<span class="badge badge-success">Ready</span>'
+        : (r.status === 'warning'
+            ? '<span class="badge badge-warning">Warning</span>'
+            : '<span class="badge badge-danger">Error (Skip)</span>');
+      html += '<tr>';
+      html += '<td>' + r.rowNumber + '</td>';
+      html += '<td>' + SchoolApp.escapeHTML(r.name) + '</td>';
+      html += '<td>' + SchoolApp.escapeHTML(r.email || '—') + '</td>';
+      html += '<td>' + SchoolApp.escapeHTML(r.phone || '—') + '</td>';
+      html += '<td>' + SchoolApp.escapeHTML(r.mappingSummary) + '</td>';
+      html += '<td>' + badge + '</td>';
+      html += '<td style="max-width:260px; white-space:normal;">' + SchoolApp.escapeHTML(r.reasonsText) + '</td>';
+      html += '</tr>';
+    });
+    html += '</tbody></table></div>';
+
+    html += '<div id="teacher-import-progress-wrap" style="display:none; padding:10px; border:1px solid var(--border-color); border-radius:8px;">';
+    html += '  <div id="teacher-import-progress-text" style="font-size:12px; margin-bottom:6px; color:var(--text-secondary);">Preparing import...</div>';
+    html += '  <div style="width:100%; height:8px; background:var(--bg-tertiary); border-radius:99px; overflow:hidden;"><div id="teacher-import-progress-bar" style="width:0%; height:100%; background:var(--accent-primary); transition:width 0.2s;"></div></div>';
+    html += '</div>';
+    html += '</div>';
+
+    var importCount = evalResult.importableRows.length;
+    var footerHTML = '<button type="button" class="btn btn-secondary" id="teacher-import-cancel-btn" onclick="SchoolApp.closeModal()">Cancel</button>';
+    footerHTML += '<button type="button" class="btn btn-primary" id="teacher-import-confirm-btn"' + (importCount === 0 ? ' disabled' : '') + '><span class="material-icons-round" style="font-size:16px;">check_circle</span> Import ' + importCount + ' teachers</button>';
+
+    SchoolApp.showModal('Import Preview — ' + fileName, html, footerHTML);
+
+    var errBtn = document.getElementById('teacher-import-error-report-btn');
+    if (errBtn) {
+      errBtn.addEventListener('click', function() { downloadErrorReport(evalResult); });
+    }
+
+    var confirmBtn = document.getElementById('teacher-import-confirm-btn');
+    if (confirmBtn) {
+      confirmBtn.addEventListener('click', async function() {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          SchoolApp.showToast('No internet — import needs a connection. Nothing was saved.', 'error');
+          return;
+        }
+        confirmBtn.disabled = true;
+        var cancelBtn = document.getElementById('teacher-import-cancel-btn');
+        if (cancelBtn) cancelBtn.disabled = true;
+        var progWrap = document.getElementById('teacher-import-progress-wrap');
+        var progText = document.getElementById('teacher-import-progress-text');
+        var progBar = document.getElementById('teacher-import-progress-bar');
+        if (progWrap) progWrap.style.display = 'block';
+
+        var res = await executeTeacherImportBatches(evalResult, function(batchIdx, totalBatches, done, total) {
+          var pct = total > 0 ? Math.round((done / total) * 100) : 100;
+          if (progText) progText.textContent = 'Importing batch ' + batchIdx + ' of ' + totalBatches + ' (' + done + '/' + total + ' processed)...';
+          if (progBar) progBar.style.width = pct + '%';
+        });
+
+        if (res.blockedOffline || res.unauthorized) {
+          confirmBtn.disabled = false;
+          if (cancelBtn) cancelBtn.disabled = false;
+          if (progWrap) progWrap.style.display = 'none';
+          return;
+        }
+        showTeacherImportResultModal(res, evalResult.errorCount);
+      });
+    }
+  }
+
+  function handleTeacherImportRows(rawRows, fileName) {
+    if (!Array.isArray(rawRows) || rawRows.length === 0) {
+      SchoolApp.showToast('No teacher rows found in file.', 'warning');
+      return;
+    }
+    if (rawRows.length > TEACHER_IMPORT_MAX_ROWS) {
+      SchoolApp.showToast('Maximum ' + TEACHER_IMPORT_MAX_ROWS + ' rows allowed per import (found ' + rawRows.length + '). Please split your file.', 'error');
+      return;
+    }
+    var evalResult = evaluateTeacherImportRows(rawRows, SchoolApp.store && SchoolApp.store.settings, SchoolApp.store && SchoolApp.store.teachers);
+    showTeacherImportPreviewModal(fileName || 'teachers.xlsx', evalResult);
+  }
+
+  function openTeacherImportModal() {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('isImpersonating') === 'true') {
+      SchoolApp.showToast('View-only mode. Bulk import is disabled during impersonation.', 'warning');
+      return;
+    }
+    if (!SchoolApp.isAdmin()) {
+      SchoolApp.showToast('Only a school administrator can import teachers.', 'error');
+      return;
+    }
+
+    var html = '<div style="display:flex; flex-direction:column; gap:16px;">';
+    html += '<p style="margin:0; font-size:13px; color:var(--text-secondary); line-height:1.5;">Upload an <strong>.xlsx</strong> or <strong>.csv</strong> file (max 200 rows) to create new teachers in bulk. Nothing is written until you review the preview and confirm. Existing teachers will never be modified or deleted.</p>';
+    html += '<div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">';
+    html += '  <button type="button" class="btn btn-secondary btn-sm" id="teacher-import-download-tpl-btn"><span class="material-icons-round" style="font-size:16px;">download</span> Download template (.xlsx)</button>';
+    html += '</div>';
+    html += '<div style="border:2px dashed var(--border-color); border-radius:10px; padding:22px; text-align:center;">';
+    html += '  <input type="file" id="teacher-import-file-input" accept=".xlsx,.xls,.csv" style="max-width:100%;">';
+    html += '  <div style="font-size:12px; color:var(--text-muted); margin-top:8px;">Accepted formats: .xlsx, .xls, .csv (max 200 rows)</div>';
+    html += '</div>';
+    html += '</div>';
+
+    var footerHTML = '<button type="button" class="btn btn-secondary" onclick="SchoolApp.closeModal()">Cancel</button>';
+    SchoolApp.showModal('Import Teachers from Excel', html, footerHTML);
+
+    var tplBtn = document.getElementById('teacher-import-download-tpl-btn');
+    if (tplBtn) tplBtn.addEventListener('click', downloadTeacherTemplate);
+
+    var fileInput = document.getElementById('teacher-import-file-input');
+    if (fileInput) {
+      fileInput.addEventListener('change', function() {
+        var file = this.files && this.files[0];
+        if (!file) return;
+        SchoolApp.utils.importFromExcel(file, function(jsonData) {
+          handleTeacherImportRows(jsonData, file.name);
+        });
+      });
+    }
+  }
+
+  window.TeacherImportUtils = {
+    buildTemplateWorkbook: buildTemplateWorkbook,
+    downloadTeacherTemplate: downloadTeacherTemplate,
+    normalizeTeacherSubject: normalizeTeacherSubject,
+    evaluateTeacherImportRows: evaluateTeacherImportRows,
+    handleTeacherImportRows: handleTeacherImportRows,
+    openTeacherImportModal: openTeacherImportModal,
+    executeTeacherImportBatches: executeTeacherImportBatches
+  };
 
   // Register Module
   SchoolApp.registerModule('teachers', {

@@ -14,6 +14,38 @@
 
 const admin = require('firebase-admin');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
+
+function generateStrongTempPassword() {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const all = upper + lower + digits;
+  const chars = [
+    upper[crypto.randomInt(0, upper.length)],
+    upper[crypto.randomInt(0, upper.length)],
+    lower[crypto.randomInt(0, lower.length)],
+    lower[crypto.randomInt(0, lower.length)],
+    digits[crypto.randomInt(0, digits.length)],
+    digits[crypto.randomInt(0, digits.length)]
+  ];
+  while (chars.length < 10) {
+    chars.push(all[crypto.randomInt(0, all.length)]);
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+  return chars.join('');
+}
+
+function normalizeTenDigitPhone(val) {
+  const raw = String(val || '').replace(/[^\d]/g, '');
+  if (raw.length === 10) return raw;
+  return '';
+}
 
 function getAdmin() {
   if (!admin.apps.length) {
@@ -414,6 +446,156 @@ module.exports = async function handler(req, res) {
       return res.status(200).json({
         success: true,
         message: 'Teacher restored successfully with original credentials.'
+      });
+
+    } else if (action === 'bulk-add-teachers') {
+      if (isSuperAdmin || body.isImpersonating === true) {
+        return res.status(403).json({ error: 'Access denied: Super Admin or view-only impersonation cannot import teachers.' });
+      }
+      const incoming = Array.isArray(body.teachers) ? body.teachers : null;
+      if (!incoming || incoming.length === 0) {
+        return res.status(400).json({ error: 'teachers array is required.' });
+      }
+      if (incoming.length > 25) {
+        return res.status(400).json({ error: 'Maximum 25 teachers allowed per batch request.' });
+      }
+
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      const staged = incoming.map((item, idx) => {
+        const t = (item && typeof item === 'object') ? item : {};
+        const firstName = String(t.firstName || '').trim();
+        const lastName = String(t.lastName || '').trim();
+        const email = String(t.email || '').trim();
+        const normEmail = email.toLowerCase();
+        const phone = normalizeTenDigitPhone(t.phone);
+        const qualification = String(t.qualification || '').trim();
+        const rowNum = t._rowNumber || (idx + 1);
+
+        if (!firstName || !email || !emailRegex.test(email) || !phone || !qualification) {
+          return {
+            valid: false,
+            rowNumber: rowNum,
+            email: normEmail || '',
+            name: (firstName + ' ' + lastName).trim() || '(unnamed)',
+            status: 'failed',
+            reason: !firstName ? 'Missing First Name' : (!email || !emailRegex.test(email)) ? 'Invalid Email' : !phone ? 'Phone must be 10 digits' : 'Missing Qualification'
+          };
+        }
+
+        const tempPassword = generateStrongTempPassword();
+        const passwordHash = bcrypt.hashSync(tempPassword, 10);
+        const joiningDate = String(t.joiningDate || '').trim() || new Date().toISOString().split('T')[0];
+        const status = (String(t.status || '').trim().toLowerCase() === 'inactive') ? 'Inactive' : 'Active';
+
+        return {
+          valid: true,
+          rowNumber: rowNum,
+          normEmail,
+          phone,
+          tempPassword,
+          passwordHash,
+          record: {
+            id: t.id ? String(t.id).trim() : ('tch_' + Date.now() + '_' + crypto.randomBytes(3).toString('hex')),
+            firstName,
+            lastName,
+            email,
+            phone,
+            subject: String(t.subject || '').trim(),
+            qualification,
+            joiningDate,
+            status,
+            assignedClasses: Array.isArray(t.assignedClasses) ? t.assignedClasses : [],
+            classTeacherOf: Array.isArray(t.classTeacherOf) ? t.classTeacherOf : [],
+            subjectTeacherOf: Array.isArray(t.subjectTeacherOf) ? t.subjectTeacherOf : []
+          }
+        };
+      });
+
+      const created = [];
+      const skipped = [];
+      const failed = [];
+
+      staged.forEach(s => {
+        if (!s.valid) failed.push({ rowNumber: s.rowNumber, email: s.email, name: s.name, reason: s.reason });
+      });
+
+      const validStaged = staged.filter(s => s.valid);
+      if (validStaged.length > 0) {
+        await db.runTransaction(async (t) => {
+          const rootSnap = await t.get(schoolRef);
+          if (!rootSnap.exists) throw new Error('School document does not exist.');
+          const rootData = rootSnap.data();
+          const teachers = Array.isArray(rootData.teachers) ? rootData.teachers.slice() : [];
+          const isIsolated = !!(rootData.settings && rootData.settings.credentialsIsolated === true);
+
+          const credSnap = await t.get(privateCredRef);
+          let credData = credSnap.exists ? credSnap.data() : { teachers: {} };
+          if (!credData.teachers) credData.teachers = {};
+
+          const existingEmails = new Set();
+          const existingPhones = new Set();
+          teachers.forEach(tch => {
+            if (tch && tch.email) existingEmails.add(String(tch.email).trim().toLowerCase());
+            if (tch && tch.phone) {
+              const p10 = normalizeTenDigitPhone(tch.phone);
+              if (p10) existingPhones.add(p10);
+            }
+          });
+
+          let addedCount = 0;
+          for (const item of validStaged) {
+            if (existingEmails.has(item.normEmail)) {
+              skipped.push({ rowNumber: item.rowNumber, email: item.normEmail, name: (item.record.firstName + ' ' + item.record.lastName).trim(), reason: 'Duplicate email already exists in school' });
+              continue;
+            }
+            if (existingPhones.has(item.phone)) {
+              skipped.push({ rowNumber: item.rowNumber, email: item.normEmail, name: (item.record.firstName + ' ' + item.record.lastName).trim(), reason: 'Duplicate phone already exists in school' });
+              continue;
+            }
+
+            existingEmails.add(item.normEmail);
+            existingPhones.add(item.phone);
+
+            const rec = Object.assign({}, item.record);
+            if (isIsolated) {
+              delete rec.password;
+            } else {
+              rec.password = item.passwordHash;
+            }
+            teachers.push(rec);
+            addedCount++;
+
+            credData.teachers[rec.id] = {
+              username: item.normEmail,
+              email: item.normEmail,
+              passwordHash: item.passwordHash
+            };
+
+            const clientRec = Object.assign({}, item.record);
+            if (isIsolated) clientRec.password = 'PROTECTED';
+            else clientRec.password = item.passwordHash;
+
+            created.push({
+              rowNumber: item.rowNumber,
+              teacher: clientRec,
+              name: (rec.firstName + ' ' + rec.lastName).trim(),
+              username: item.normEmail,
+              tempPassword: item.tempPassword
+            });
+          }
+
+          if (addedCount > 0) {
+            t.update(schoolRef, { teachers: teachers });
+            t.set(privateCredRef, credData, { merge: true });
+          }
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        created,
+        skipped,
+        failed
       });
 
     } else {
