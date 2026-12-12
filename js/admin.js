@@ -3281,8 +3281,8 @@
     var ppExams = (pp.exams !== undefined) ? pp.exams : ((pp.allowExams !== undefined) ? pp.allowExams : false);
     var ppReportCards = (pp.reportCards !== undefined) ? pp.reportCards : ((pp.allowReportCards !== undefined) ? pp.allowReportCards : false);
     var ppNotices = (pp.notices !== undefined) ? pp.notices : ((pp.allowNotices !== undefined) ? pp.allowNotices : true);
-    var ppFees = (pp.fees !== undefined) ? pp.fees : ((pp.allowFees !== undefined) ? pp.allowFees : true);
-    var ppFeePayment = (pp.feePayment !== undefined) ? pp.feePayment : ((pp.allowUpiPayment !== undefined) ? pp.allowUpiPayment : true);
+    var ppFees = (pp.fees !== undefined) ? (pp.fees === true) : (pp.allowFees === true);
+    var ppFeePayment = (pp.feePayment !== undefined) ? (pp.feePayment === true) : (pp.allowUpiPayment === true);
 
     html += '  <div class="card" id="settings-parent-portal-card">';
     html += '    <div class="card-header" style="display:flex; justify-content:space-between; align-items:center;">';
@@ -5711,16 +5711,16 @@
             exams: getChecked('pp-toggle-exams', false),
             reportCards: getChecked('pp-toggle-reportCards', false),
             notices: getChecked('pp-toggle-notices', true),
-            fees: getChecked('pp-toggle-fees', true),
-            feePayment: getChecked('pp-toggle-feePayment', true),
+            fees: getChecked('pp-toggle-fees', false),
+            feePayment: getChecked('pp-toggle-feePayment', false),
             allowProfile: getChecked('pp-toggle-profile', true),
             allowAttendance: getChecked('pp-toggle-attendance', true),
             allowTimetable: getChecked('pp-toggle-timetable', true),
             allowExams: getChecked('pp-toggle-exams', false),
             allowReportCards: getChecked('pp-toggle-reportCards', false),
             allowNotices: getChecked('pp-toggle-notices', true),
-            allowFees: getChecked('pp-toggle-fees', true),
-            allowUpiPayment: getChecked('pp-toggle-feePayment', true),
+            allowFees: getChecked('pp-toggle-fees', false),
+            allowUpiPayment: getChecked('pp-toggle-feePayment', false),
             updatedAt: new Date().toISOString()
           };
           s.parentPortal = portalCfg;
@@ -5780,8 +5780,8 @@
               setChecked('pp-toggle-exams', previousParentPortal.exams === true);
               setChecked('pp-toggle-reportCards', previousParentPortal.reportCards === true);
               setChecked('pp-toggle-notices', previousParentPortal.notices !== false);
-              setChecked('pp-toggle-fees', previousParentPortal.fees !== false);
-              setChecked('pp-toggle-feePayment', previousParentPortal.feePayment !== false);
+              setChecked('pp-toggle-fees', previousParentPortal.fees === true || previousParentPortal.allowFees === true);
+              setChecked('pp-toggle-feePayment', previousParentPortal.feePayment === true || previousParentPortal.allowUpiPayment === true);
               SchoolApp.showToast('Failed to save Parent Portal: ' + (ppErr && ppErr.message || 'error'), 'error');
               saveBtn.disabled = false;
               saveBtn.innerHTML = originalBtnHTML;

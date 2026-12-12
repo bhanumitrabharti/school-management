@@ -12,133 +12,25 @@
 
   // --- Fee Due-Date & Overdue Lifecycle Helpers ---
   function formatFeeMonth(monthKey) {
+    if (window.PitthuFeeLedger) return window.PitthuFeeLedger.formatFeeMonth(monthKey);
     if (!monthKey) return '';
-    var str = String(monthKey).trim();
-    if (str.indexOf('-') === 4) {
-      var parts = str.split('-');
-      var mIdx = parseInt(parts[1], 10) - 1;
-      var monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-      if (mIdx >= 0 && mIdx < 12) {
-        return monthNames[mIdx] + ' ' + parts[0];
-      }
-    }
-    return str;
+    return String(monthKey).trim();
   }
 
   function getFeeDueMetadata(due) {
-    if (!due) return { billingDate: '', dueDate: '', feeMonth: '', feeMonthFormatted: '' };
-    var bDate = due.billingDate || due.date || '';
-    var dDate = due.dueDate || due.date || bDate;
-    var monthKey = due.feeMonth || due.billingPeriod || (bDate ? bDate.substring(0, 7) : '');
-    return {
-      billingDate: bDate,
-      dueDate: dDate,
-      feeMonth: monthKey,
-      feeMonthFormatted: formatFeeMonth(monthKey)
-    };
+    if (window.PitthuFeeLedger) return window.PitthuFeeLedger.getFeeDueMetadata(due);
+    return { billingDate: '', dueDate: '', feeMonth: '', feeMonthFormatted: '' };
   }
 
-  // A2: FIFO Payment Allocation helper for unpaid dues
+  // A2: FIFO Payment Allocation helper for unpaid dues (delegated to shared PitthuFeeLedger core)
   function getStudentUnpaidDues(studentId, customTodayStr) {
-    var todayStr = customTodayStr || new Date().toISOString().split('T')[0];
     var settings = (SchoolApp.store && SchoolApp.store.settings) || {};
-    var graceDays = parseInt(settings.gracePeriodDays, 10);
-    if (isNaN(graceDays) || graceDays < 0) graceDays = 0;
-
-    var allTxns = (SchoolApp.store && Array.isArray(SchoolApp.store.fees)) ? SchoolApp.store.fees.filter(function(f) {
-      return f && f.studentId === studentId && !f.isVoided && !f.isReversal;
-    }) : [];
-
-    // Sort chronologically by due date (oldest first for FIFO)
-    var dues = [];
-    var payments = [];
-
-    allTxns.forEach(function(t) {
-      if (t.type === 'due') {
-        var meta = getFeeDueMetadata(t);
-        dues.push({
-          id: t.id,
-          feeHeadId: t.feeHeadId || 'custom',
-          description: t.description || 'Charge',
-          amount: Number(t.amount || 0),
-          remaining: Number(t.amount || 0),
-          billingDate: meta.billingDate,
-          dueDate: meta.dueDate,
-          feeMonth: meta.feeMonth,
-          feeMonthFormatted: meta.feeMonthFormatted,
-          rawTxn: t
-        });
-      } else if (t.type === 'payment') {
-        payments.push(t);
-      }
-    });
-
-    dues.sort(function(a, b) {
-      return (a.dueDate || a.billingDate).localeCompare(b.dueDate || b.billingDate);
-    });
-
-    // Deduct payments via allocations or chronological FIFO
-    payments.forEach(function(p) {
-      if (Array.isArray(p.allocations) && p.allocations.length > 0) {
-        p.allocations.forEach(function(alloc) {
-          var allocAmt = Number(alloc.amount || 0);
-          if (alloc.dueId) {
-            var targetDue = dues.find(function(d) { return d.id === alloc.dueId; });
-            if (targetDue && targetDue.remaining > 0) {
-              var deduct = Math.min(targetDue.remaining, allocAmt);
-              targetDue.remaining -= deduct;
-              allocAmt -= deduct;
-            }
-          }
-          if (allocAmt > 0) {
-            for (var i = 0; i < dues.length; i++) {
-              if (allocAmt <= 0) break;
-              if (dues[i].remaining > 0 && (!alloc.feeHeadId || dues[i].feeHeadId === alloc.feeHeadId)) {
-                var dDeduct = Math.min(dues[i].remaining, allocAmt);
-                dues[i].remaining -= dDeduct;
-                allocAmt -= dDeduct;
-              }
-            }
-          }
-        });
-      } else {
-        var unallocatedAmt = Number(p.amount || 0) + Number(p.discount || 0);
-        for (var i = 0; i < dues.length; i++) {
-          if (unallocatedAmt <= 0) break;
-          if (dues[i].remaining > 0) {
-            var deduct = Math.min(dues[i].remaining, unallocatedAmt);
-            dues[i].remaining -= deduct;
-            unallocatedAmt -= deduct;
-          }
-        }
-      }
-    });
-
-    // Return unpaid / partially paid dues with overdue status
-    var unpaidDues = [];
-    dues.forEach(function(d) {
-      if (d.remaining > 0) {
-        var dTime = new Date(d.dueDate || d.billingDate).getTime();
-        var overdueDeadlineStr = d.dueDate || d.billingDate;
-        if (!isNaN(dTime)) {
-          var deadlineMs = dTime + (graceDays * 86400000);
-          var deadlineDate = new Date(deadlineMs);
-          overdueDeadlineStr = deadlineDate.toISOString().split('T')[0];
-        }
-        var isOverdue = todayStr > overdueDeadlineStr;
-        unpaidDues.push({
-          ...d,
-          isPartiallyPaid: d.remaining < d.amount,
-          isOverdue: isOverdue,
-          overdueDeadline: overdueDeadlineStr
-        });
-      }
-    });
-
-    return unpaidDues;
+    var feesList = (SchoolApp.store && Array.isArray(SchoolApp.store.fees)) ? SchoolApp.store.fees : [];
+    return window.PitthuFeeLedger.getStudentUnpaidDues(studentId, feesList, settings, customTodayStr);
   }
 
   var state = {
+    requestsFilter: 'pending',
     searchQuery: '',
     classFilter: 'all',
     sectionFilter: 'all',
@@ -358,58 +250,8 @@
 
   function getActiveFeeHeads(includeOrphans) {
     var settings = SchoolApp.store.settings || {};
-    var officialHeads = JSON.parse(JSON.stringify(settings.feeHeads || SchoolApp.store.feeHeads || []));
-    var officialMap = new Map();
-    officialHeads.forEach(function(h) {
-      if (h && h.id) officialMap.set(h.id, h);
-    });
-
-    var heads = officialHeads.slice();
-
-    if (settings && settings.feeStructure) {
-      var keys = new Set();
-      Object.values(settings.feeStructure).forEach(function(clsFees) {
-        if (clsFees && typeof clsFees === 'object') {
-          Object.keys(clsFees).forEach(function(k) {
-            keys.add(k);
-          });
-        }
-      });
-      
-      keys.forEach(function(k) {
-        var headId = k;
-        if (k === 'tuition') headId = 'fh_tuition';
-        else if (k === 'transport') headId = 'fh_transport';
-        else if (k === 'exam') headId = 'fh_exam';
-        else if (k === 'fine') headId = 'fh_fine';
-        else if (k === 'annual') headId = 'fh_annual';
-        else if (!k.startsWith('fh_')) {
-          headId = 'fh_' + k;
-        }
-
-        var official = officialMap.get(headId) || officialMap.get(k);
-        var exists = heads.some(function(h) { return h.id === headId; });
-
-        if (!exists) {
-          if (official) {
-            heads.push(official);
-          } else {
-            // Orphan head: present in feeStructure but not defined in settings.feeHeads
-            heads.push({
-              id: headId,
-              name: k.charAt(0).toUpperCase() + k.slice(1),
-              isOrphan: true
-            });
-          }
-        }
-      });
-    }
-
-    if (includeOrphans === true) {
-      return heads;
-    }
-    // By default, filter out orphan heads from active creation dropdowns
-    return heads.filter(function(h) { return !h.isOrphan; });
+    var storeHeads = SchoolApp.store.feeHeads || [];
+    return window.PitthuFeeLedger.getActiveFeeHeads(settings, storeHeads, includeOrphans);
   }
 
   function getStudentParentPhone(student) {
@@ -418,56 +260,12 @@
     return String(raw).replace(/\D/g, '');
   }
 
-  function getUncoveredTuitionMonths(tuitionCharges, payments, totalPaid, totalCharged) {
-    if (!tuitionCharges || !tuitionCharges.length) return '';
-    
-    var sorted = tuitionCharges.slice().sort(function(a, b) {
-      return new Date(a.date) - new Date(b.date);
-    });
-    
-    var monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    
-    var labels = [];
-    sorted.forEach(function(d) {
-      if (!d.date) return;
-      var dt = new Date(d.date);
-      if (isNaN(dt.getTime())) return;
-      var lbl = monthNames[dt.getMonth()] + ' ' + dt.getFullYear();
-      if (labels.indexOf(lbl) === -1) {
-        labels.push(lbl);
-      }
-    });
-
-    if (labels.length === 0) return '';
-    if (labels.length === 1 || labels[0] === labels[labels.length - 1]) return labels[0];
-    return labels[0] + ' – ' + labels[labels.length - 1];
+  function getUncoveredTuitionMonths(tuitionCharges) {
+    return window.PitthuFeeLedger.getUncoveredTuitionMonths(tuitionCharges);
   }
 
   function calculateMonthsOverdue(dues, payments) {
-    var tuitionDues = (dues || []).filter(function(d) {
-      return d.feeHeadId === 'fh_tuition';
-    }).sort(function(a, b) {
-      return new Date(a.date) - new Date(b.date);
-    });
-    
-    if (!tuitionDues.length) return 0;
-    
-    var totalTuitionCharged = tuitionDues.reduce(function(sum, d) {
-      return sum + (Number(d.amount) || 0);
-    }, 0);
-    var totalPaid = (payments || []).reduce(function(sum, p) {
-      return sum + (Number(p.amount) || 0);
-    }, 0);
-    
-    // If fully paid or overpaid, 0 months overdue
-    if (totalPaid >= totalTuitionCharged) return 0;
-    
-    var remaining = totalTuitionCharged - totalPaid;
-    var avgMonthlyCharge = totalTuitionCharged / tuitionDues.length;
-    if (avgMonthlyCharge <= 0) return 0;
-    var monthsUncovered = Math.floor(remaining / avgMonthlyCharge);
-    
-    return monthsUncovered;
+    return window.PitthuFeeLedger.calculateMonthsOverdue(dues, payments);
   }
 
   function formatDateDDMMYYYY(dateStr) {
@@ -485,100 +283,21 @@
   }
 
   function generateFeeStatement(studentId) {
-    var sId = (studentId && typeof studentId === 'object') ? studentId.id : studentId;
-    var student = (SchoolApp.store.students || []).find(function(s) { return s.id === sId; });
-    if (!student) return null;
-
-    if (!student.name) {
-      student.name = SchoolApp.getStudentFullName ? SchoolApp.getStudentFullName(student) : ((student.firstName + ' ' + (student.lastName || '')).trim());
+    var settings = (SchoolApp.store && SchoolApp.store.settings) || {};
+    var studentsList = (SchoolApp.store && SchoolApp.store.students) || [];
+    var feesList = (SchoolApp.store && SchoolApp.store.fees) || [];
+    var stmt = window.PitthuFeeLedger.generateFeeStatement(studentId, studentsList, feesList, settings);
+    if (stmt && stmt.student && !stmt.student.name && SchoolApp.getStudentFullName) {
+      stmt.student.name = SchoolApp.getStudentFullName(stmt.student);
     }
-
-    var allRecords = (SchoolApp.store.fees || []).filter(function(f) {
-      return f && f.studentId === sId;
-    });
-
-    var seenDueKeys = new Set();
-    var dues = [];
-    allRecords.forEach(function(f) {
-      if (f.type !== 'due') return;
-      var amt = parseFloat(f.amount || 0);
-      if (amt <= 0 || f.isVoided || f.isReversal) return;
-      var bp = f.billingPeriod || (f.date ? f.date.substring(0, 7) : '');
-      var head = f.feeHeadId || 'fh_tuition';
-      var key = head + '::' + bp;
-      if (bp && seenDueKeys.has(key)) return;
-      if (bp) seenDueKeys.add(key);
-      dues.push(f);
-    });
-
-    var payments = allRecords.filter(function(f) { return f.type === 'payment' && !f.isVoided && !f.isReversal; });
-
-    var totalCharged = dues.reduce(function(sum, d) { return sum + (Number(d.amount) || 0); }, 0);
-    var totalPaid = payments.reduce(function(sum, p) { return sum + (Number(p.amount) || 0); }, 0);
-    var totalDiscount = payments.reduce(function(sum, p) { return sum + (Number(p.discount) || 0); }, 0);
-    var netDue = Math.max(0, totalCharged - (totalPaid + totalDiscount));
-
-    // Current month charges (itemized by fee head)
-    var today = new Date();
-    var currentMonthStart = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-01';
-
-    var currentMonthCharges = dues.filter(function(d) { return d.date >= currentMonthStart; });
-    var priorCharges = dues.filter(function(d) { return d.date < currentMonthStart; });
-
-    var priorChargesTotal = priorCharges.reduce(function(sum, d) { return sum + (Number(d.amount) || 0); }, 0);
-
-    // Group current month charges by fee head
-    var feeHeadsList = getActiveFeeHeads();
-    var currentMonthGrouped = {};
-    currentMonthCharges.forEach(function(d) {
-      var fh = feeHeadsList.find(function(h) { return h.id === d.feeHeadId; });
-      var headName = fh ? fh.name : (d.description || 'Custom Charge');
-      if (!currentMonthGrouped[headName]) currentMonthGrouped[headName] = 0;
-      currentMonthGrouped[headName] += Number(d.amount) || 0;
-    });
-
-    // Tuition month(s) covered — derive from tuition due record dates
-    var tuitionCharges = dues.filter(function(d) { return d.feeHeadId === 'fh_tuition'; });
-    var tuitionMonths = getUncoveredTuitionMonths(tuitionCharges, payments, totalPaid + totalDiscount, totalCharged);
-
-    // Last payment date
-    var sortedPayments = payments.slice().sort(function(a, b) {
-      return new Date(b.date) - new Date(a.date);
-    });
-    var lastPaymentDate = sortedPayments.length > 0 ? sortedPayments[0].date : null;
-
-    // Months overdue (for late fine note)
-    var monthsOverdue = calculateMonthsOverdue(dues, payments);
-
-    return {
-      student: student,
-      rollNumber: student.rollNumber || student.rollNo || '',
-      currentMonthGrouped: currentMonthGrouped,
-      currentMonthTotal: Object.values(currentMonthGrouped).reduce(function(a, b) { return a + b; }, 0),
-      priorChargesTotal: priorChargesTotal,
-      totalCharged: totalCharged,
-      totalDues: totalCharged,
-      totalPaid: totalPaid,
-      totalDiscount: totalDiscount,
-      netDue: netDue,
-      outstanding: netDue,
-      lastPaymentDate: lastPaymentDate,
-      monthsOverdue: monthsOverdue,
-      tuitionMonths: tuitionMonths
-    };
+    return stmt;
   }
 
   function getStudentFeeStats(studentId) {
-    var stmt = generateFeeStatement(studentId);
-    if (!stmt) {
-      return { totalDues: 0, totalPaid: 0, totalDiscount: 0, outstanding: 0 };
-    }
-    return {
-      totalDues: stmt.totalCharged,
-      totalPaid: stmt.totalPaid,
-      totalDiscount: stmt.totalDiscount || 0,
-      outstanding: stmt.netDue
-    };
+    var settings = (SchoolApp.store && SchoolApp.store.settings) || {};
+    var studentsList = (SchoolApp.store && SchoolApp.store.students) || [];
+    var feesList = (SchoolApp.store && SchoolApp.store.fees) || [];
+    return window.PitthuFeeLedger.getStudentFeeStats(studentId, studentsList, feesList, settings);
   }
 
   function buildFeeReminderMessage(statement, schoolSettings) {
@@ -1708,6 +1427,10 @@
       shellHtml += '  <button class="tab-btn active" id="btn-tab-students" data-tab="students"><span class="material-icons-round">payments</span> Student Dues</button>';
       shellHtml += '  <button class="tab-btn" id="btn-tab-history" data-tab="history"><span class="material-icons-round">history</span> Fee History</button>';
       shellHtml += '  <button class="tab-btn" id="btn-tab-ledger" data-tab="ledger"><span class="material-icons-round">account_balance_wallet</span> Fee Ledger</button>';
+      if (isAdmin) {
+        var initPending = (SchoolApp.store.paymentSubmissions || []).filter(function(x) { return x && x.status === 'pending'; }).length;
+        shellHtml += '  <button class="tab-btn" id="btn-tab-requests" data-tab="requests"><span class="material-icons-round">qr_code_2</span> Payment Requests <span class="badge badge-warning" id="payment-requests-badge" style="margin-left:6px;display:' + (initPending > 0 ? 'inline-flex' : 'none') + ';">' + initPending + '</span></button>';
+      }
       shellHtml += '</div>';
 
       shellHtml += '<div class="stats-grid" id="dues-stats-grid">';
@@ -1841,6 +1564,13 @@
     var tabBtnStudents = document.getElementById('btn-tab-students');
     var tabBtnHistory = document.getElementById('btn-tab-history');
     var tabBtnLedger = document.getElementById('btn-tab-ledger');
+    var tabBtnRequests = document.getElementById('btn-tab-requests');
+    var badgeEl = document.getElementById('payment-requests-badge');
+    if (badgeEl) {
+      var livePending = (SchoolApp.store.paymentSubmissions || []).filter(function(x) { return x && x.status === 'pending'; }).length;
+      badgeEl.textContent = livePending > 0 ? String(livePending) : '';
+      badgeEl.style.display = livePending > 0 ? 'inline-flex' : 'none';
+    }
 
     if (state.activeTab === 'students') {
       if (duesStatsGrid) duesStatsGrid.style.display = 'grid';
@@ -1856,6 +1586,7 @@
       if (tabBtnStudents) tabBtnStudents.classList.add('active');
       if (tabBtnHistory) tabBtnHistory.classList.remove('active');
       if (tabBtnLedger) tabBtnLedger.classList.remove('active');
+      if (tabBtnRequests) tabBtnRequests.classList.remove('active');
     } else if (state.activeTab === 'history') {
       if (duesStatsGrid) duesStatsGrid.style.display = 'none';
       if (historyStatsGrid) historyStatsGrid.style.display = 'grid';
@@ -1870,6 +1601,22 @@
       if (tabBtnStudents) tabBtnStudents.classList.remove('active');
       if (tabBtnHistory) tabBtnHistory.classList.add('active');
       if (tabBtnLedger) tabBtnLedger.classList.remove('active');
+      if (tabBtnRequests) tabBtnRequests.classList.remove('active');
+    } else if (state.activeTab === 'requests') {
+      if (duesStatsGrid) duesStatsGrid.style.display = 'none';
+      if (historyStatsGrid) historyStatsGrid.style.display = 'none';
+      if (ledgerStatsGrid) ledgerStatsGrid.style.display = 'none';
+      if (studentsToolbar) studentsToolbar.style.display = 'none';
+      if (historyToolbar) historyToolbar.style.display = 'none';
+      if (ledgerToolbar) ledgerToolbar.style.display = 'none';
+      if (bulkChargeBtn) bulkChargeBtn.style.display = 'none';
+      if (exportPdfBtn) exportPdfBtn.style.display = 'none';
+      if (exportExcelBtn) exportExcelBtn.style.display = 'none';
+
+      if (tabBtnStudents) tabBtnStudents.classList.remove('active');
+      if (tabBtnHistory) tabBtnHistory.classList.remove('active');
+      if (tabBtnLedger) tabBtnLedger.classList.remove('active');
+      if (tabBtnRequests) tabBtnRequests.classList.add('active');
     } else {
       if (duesStatsGrid) duesStatsGrid.style.display = 'none';
       if (historyStatsGrid) historyStatsGrid.style.display = 'none';
@@ -1884,6 +1631,7 @@
       if (tabBtnStudents) tabBtnStudents.classList.remove('active');
       if (tabBtnHistory) tabBtnHistory.classList.remove('active');
       if (tabBtnLedger) tabBtnLedger.classList.add('active');
+      if (tabBtnRequests) tabBtnRequests.classList.remove('active');
     }
 
     var searchInput = document.getElementById('fees-search');
@@ -2004,296 +1752,29 @@
       attachDynamicEvents();
     } else if (state.activeTab === 'history') {
       renderHistoryTab(dataContainer);
+    } else if (state.activeTab === 'requests') {
+      renderRequestsTab(dataContainer);
     } else {
       renderLedgerTab(dataContainer);
     }
   }
 
   function getStudentLedger(studentId) {
-    var studentFees = (SchoolApp.store.fees || []).filter(function(f) {
-      return f && f.studentId === studentId;
-    });
-
-    // Sort chronologically
-    studentFees.sort(function(a, b) {
-      return new Date(a.date || a.timestamp || 0) - new Date(b.date || b.timestamp || 0);
-    });
-
-    // Deduplicate and filter ₹0 dues for display
-    var seenDueKeys = new Set();
-    var filteredFees = [];
-    studentFees.forEach(function(f) {
-      if (f.type === 'due') {
-        var amt = parseFloat(f.amount || 0);
-        if (amt <= 0) return; // Hide all ₹0 due records from display
-        var bp = f.billingPeriod || (f.date ? f.date.substring(0, 7) : '');
-        var head = f.feeHeadId || 'fh_tuition';
-        var key = head + '::' + bp;
-        if (bp && seenDueKeys.has(key)) return; // Keep only first canonical one
-        if (bp) seenDueKeys.add(key);
-      }
-      filteredFees.push(f);
-    });
-
-    var runningBalance = 0;
-    var transactions = filteredFees.map(function(t) {
-      var amt = parseFloat(t.amount || 0);
-      var disc = parseFloat(t.discount || 0);
-      if (t.type === 'due') {
-        if (!t.isVoided) runningBalance += amt;
-      } else {
-        if (!t.isVoided) runningBalance -= (amt + disc);
-      }
-
-      var headName = '';
-      if (t.type === 'due') {
-        var fh = getActiveFeeHeads().find(function(x) { return x.id === t.feeHeadId; });
-        headName = fh ? fh.name : 'Custom Charge';
-      }
-
-      var desc = t.description;
-      if (!desc) {
-        if (t.type === 'due') {
-          desc = headName;
-        } else {
-          var pDesc = 'Payment (' + (t.mode || 'Cash') + ')';
-          if (disc > 0) {
-            pDesc += ' [₹' + disc.toLocaleString('en-IN') + ' disc]';
-          }
-          if (Array.isArray(t.allocations) && t.allocations.length > 0) {
-            var allocStr = t.allocations.map(function(a) {
-              return (a.feeHeadName || a.feeHeadId) + ': ₹' + Number(a.amount).toLocaleString('en-IN');
-            }).join(', ');
-            pDesc += ' (' + allocStr + ')';
-          }
-          desc = pDesc;
-        }
-      }
-
-      var isAuto = t.type === 'due' && (
-        (t.billingPeriod && t.billingPeriod !== 'manual' && t.billingPeriod !== 'custom') ||
-        !!t.originatingDueId ||
-        !!t.extraChargeId ||
-        (desc && (desc.indexOf('Monthly') !== -1 || desc.indexOf('Late Fee') !== -1))
-      );
-
-      return {
-        id: t.id,
-        date: t.date,
-        type: t.type,
-        subType: t.subType || null,
-        isVoided: !!t.isVoided,
-        isReversal: !!t.isReversal,
-        isAuto: isAuto,
-        voidReason: t.voidReason || null,
-        voidedAt: t.voidedAt || null,
-        voidedBy: t.voidedBy || null,
-        originalTxnId: t.originalTxnId || null,
-        feeHeadId: t.feeHeadId || null,
-        amount: amt,
-        discount: disc,
-        discountType: t.discountType || null,
-        discountValue: t.discountValue || 0,
-        grossAmount: parseFloat(t.grossAmount || (amt + disc)),
-        allocations: t.allocations || null,
-        description: desc,
-        mode: t.mode,
-        remarks: t.remarks,
-        balance: Math.max(0, runningBalance)
-      };
-    });
-
-    var stats = getStudentFeeStats(studentId);
-
-    return {
-      transactions: transactions,
-      totalDues: stats.totalDues,
-      totalPaid: stats.totalPaid,
-      totalDiscount: stats.totalDiscount || 0,
-      outstanding: stats.outstanding
-    };
+    var settings = (SchoolApp.store && SchoolApp.store.settings) || {};
+    var feesList = (SchoolApp.store && SchoolApp.store.fees) || [];
+    var s = (SchoolApp.store.students || []).find(function(x) { return x.id === studentId; });
+    return window.PitthuFeeLedger.getStudentLedger(studentId, feesList, settings, null, s);
   }
 
   function generateFeeReceiptHTML(txn, student, currentBalance, isDuplicate) {
-    var settings = SchoolApp.store.settings || {};
-    var schoolInfo = settings.schoolInfo || {};
-
-    var schoolName = settings.schoolName || schoolInfo.name || '';
-    var schoolAddress = settings.address || schoolInfo.address || '';
-    var schoolPhone = settings.phone || schoolInfo.phone || '';
-    var schoolEmail = settings.email || schoolInfo.email || '';
-    var logoUrl = (window.SchoolApp && typeof window.SchoolApp.getLogoUrl === 'function') ? window.SchoolApp.getLogoUrl(settings) : '';
-    var sigUrl = (window.SchoolApp && typeof window.SchoolApp.getSignatureUrl === 'function') ? window.SchoolApp.getSignatureUrl(settings) : '';
-    var primaryColor = (settings.branding && settings.branding.primaryColor) || '#1E3A8A';
-
-    var receiptNo = (window.SchoolApp && typeof window.SchoolApp.getReceiptNumber === 'function')
-      ? window.SchoolApp.getReceiptNumber(txn, settings, SchoolApp.currentSchoolId)
-      : (txn.receiptNo || 'RCP-FEES-' + (txn.id ? txn.id.substring(0, 8).toUpperCase() : '00000000'));
-
-    var studentName = 'N/A';
-    if (student) {
-      studentName = (window.SchoolApp && typeof window.SchoolApp.getStudentFullName === 'function')
+    var settings = (SchoolApp.store && SchoolApp.store.settings) || {};
+    var schoolId = SchoolApp.currentSchoolId || (SchoolApp.store && SchoolApp.store.currentSchoolId) || '';
+    var sObj = student ? Object.assign({}, student, {
+      name: (window.SchoolApp && typeof window.SchoolApp.getStudentFullName === 'function')
         ? window.SchoolApp.getStudentFullName(student)
-        : (student.name || ((student.firstName || '') + ' ' + (student.lastName || '')).trim() || 'N/A');
-    }
-    var classSec = student ? ('Class ' + (student.class || '-') + (student.section ? ' - ' + student.section : '')) : 'N/A';
-    var rollNo = student ? (student.rollNumber || student.rollNo || '—') : '—';
-    var admNo = student ? (student.admissionNumber || student.admissionNo || student.scholarNumber || student.rollNumber || '—') : '—';
-
-    var payDate = txn.date ? SchoolApp.formatDate(txn.date) : SchoolApp.formatDate(new Date().toISOString().split('T')[0]);
-    if (txn.timestamp) {
-      try {
-        var timeStr = new Date(txn.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        payDate += ' ' + timeStr;
-      } catch (e) {}
-    }
-
-    var amount = Number(txn.amount || 0);
-    var mode = txn.mode || 'Cash';
-    var remarks = txn.remarks || 'Fee Payment';
-
-    var html = '';
-    html += '<div style="max-width:680px; margin:0 auto; padding:24px; border:2px solid ' + primaryColor + '; border-radius:10px; background:#ffffff; font-family:Inter, Arial, sans-serif; color:#1e293b; box-sizing:border-box;">';
-    
-    if (txn.isVoided) {
-      html += '<div style="background:#fee2e2; border:2px solid #ef4444; color:#b91c1c; font-weight:800; text-align:center; padding:10px; margin-bottom:14px; border-radius:6px; font-size:15px; text-transform:uppercase; letter-spacing:1px;">⚠️ VOIDED / CANCELLED RECEIPT (Reason: ' + escapeHTML(txn.voidReason || 'Admin reversal') + ')</div>';
-    }
-
-    // Header section
-    html += '  <div style="display:flex; align-items:center; justify-content:space-between; border-bottom:2px solid ' + primaryColor + '; padding-bottom:14px; margin-bottom:16px;">';
-    html += '    <div style="display:flex; align-items:center; gap:14px;">';
-    if (logoUrl) {
-      html += '      <img src="' + logoUrl + '" alt="Logo" style="max-height:64px; max-width:64px; object-fit:contain; border-radius:6px;" />';
-    } else {
-      html += '      <div style="width:52px; height:52px; border-radius:8px; background:' + primaryColor + '; color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:22px; font-family:\'Poppins\',sans-serif;">' + escapeHTML(schoolName.charAt(0)) + '</div>';
-    }
-    html += '      <div>';
-    html += '        <h1 style="margin:0; font-size:22px; font-weight:800; color:' + primaryColor + '; font-family:\'Poppins\', sans-serif; text-transform:uppercase; letter-spacing:0.5px;">' + escapeHTML(schoolName) + '</h1>';
-    if (schoolAddress) html += '        <p style="margin:2px 0 0 0; font-size:12px; color:#64748b;">' + escapeHTML(schoolAddress) + '</p>';
-    if (schoolPhone || schoolEmail) {
-      var contactParts = [];
-      if (schoolPhone) contactParts.push('Ph: ' + escapeHTML(schoolPhone));
-      if (schoolEmail) contactParts.push('Email: ' + escapeHTML(schoolEmail));
-      html += '        <p style="margin:2px 0 0 0; font-size:11px; color:#64748b;">' + contactParts.join(' | ') + '</p>';
-    }
-    html += '      </div>';
-    html += '    </div>';
-    
-    html += '    <div style="text-align:right;">';
-    html += '      <div style="background:' + primaryColor + '; color:#ffffff; padding:6px 14px; border-radius:6px; font-size:13px; font-weight:700; font-family:\'Poppins\',sans-serif; letter-spacing:1px; display:inline-block;">FEE RECEIPT</div>';
-    html += '      <div style="margin-top:6px; font-size:11px; color:#64748b; font-weight:600;">' + (isDuplicate ? 'Duplicate Copy' : 'Original Copy') + '</div>';
-    html += '    </div>';
-    html += '  </div>';
-
-    // Details Grid
-    html += '  <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; background:#f8fafc; padding:12px 16px; border-radius:8px; border:1px solid #e2e8f0; margin-bottom:16px; font-size:12px;">';
-    html += '    <div>';
-    html += '      <div style="margin-bottom:4px;"><strong style="color:#475569;">Receipt No:</strong> <span style="font-weight:700; color:' + primaryColor + ';">' + escapeHTML(receiptNo) + '</span></div>';
-    html += '      <div style="margin-bottom:4px;"><strong style="color:#475569;">Date & Time:</strong> <span>' + escapeHTML(payDate) + '</span></div>';
-    html += '      <div><strong style="color:#475569;">Payment Mode:</strong> <span style="font-weight:600; text-transform:uppercase; color:#059669;">' + escapeHTML(mode) + '</span></div>';
-    html += '    </div>';
-    html += '    <div>';
-    html += '      <div style="margin-bottom:4px;"><strong style="color:#475569;">Student Name:</strong> <span style="font-weight:700; color:#0f172a;">' + escapeHTML(studentName) + '</span></div>';
-    html += '      <div style="margin-bottom:4px;"><strong style="color:#475569;">Class & Sec:</strong> <span>' + escapeHTML(classSec) + '</span></div>';
-    html += '      <div style="margin-bottom:4px;"><strong style="color:#475569;">Roll No:</strong> <span>' + escapeHTML(rollNo) + '</span></div>';
-    html += '      <div><strong style="color:#475569;">Admission No:</strong> <span>' + escapeHTML(admNo) + '</span></div>';
-    html += '    </div>';
-    html += '  </div>';
-
-    // Table Breakdown
-    html += '  <table style="width:100%; border-collapse:collapse; margin-bottom:16px; font-size:13px;">';
-    html += '    <thead>';
-    html += '      <tr style="background:' + primaryColor + '; color:#ffffff;">';
-    html += '        <th style="padding:8px 12px; text-align:left; font-weight:600; border-top-left-radius:6px;">Particulars / Description</th>';
-    html += '        <th style="padding:8px 12px; text-align:left; font-weight:600;">Remarks</th>';
-    html += '        <th style="padding:8px 12px; text-align:right; font-weight:600; border-top-right-radius:6px;">Amount (₹)</th>';
-    html += '      </tr>';
-    html += '    </thead>';
-    html += '    <tbody>';
-
-    var discountAmt = Number(txn.discount || 0);
-    var hasAllocations = Array.isArray(txn.allocations) && txn.allocations.length > 0;
-
-    if (hasAllocations) {
-      txn.allocations.forEach(function(a) {
-        var allocHeadName = escapeHTML(a.feeHeadName || a.feeHeadId || 'Fee Head');
-        var allocPeriodStr = formatFeeMonth(a.feeMonth || a.billingPeriod);
-        if (allocPeriodStr && allocHeadName.indexOf(allocPeriodStr) === -1) {
-          allocHeadName += ' <span style="font-size:11px; color:#64748b; font-weight:normal;">(' + escapeHTML(allocPeriodStr) + ')</span>';
-        }
-        html += '      <tr style="border-bottom:1px solid #e2e8f0;">';
-        html += '        <td style="padding:8px 12px; font-weight:500;">' + allocHeadName + '</td>';
-        html += '        <td style="padding:8px 12px; color:#64748b;">' + escapeHTML(remarks) + '</td>';
-        html += '        <td style="padding:8px 12px; text-align:right; font-weight:600; color:#0f172a;">₹' + Number(a.amount || 0).toLocaleString('en-IN') + '.00</td>';
-        html += '      </tr>';
-      });
-    } else {
-      var displayGross = discountAmt > 0 ? (amount + discountAmt) : amount;
-      html += '      <tr style="border-bottom:1px solid #e2e8f0;">';
-      html += '        <td style="padding:10px 12px; font-weight:500;">School Fee Payment</td>';
-      html += '        <td style="padding:10px 12px; color:#64748b;">' + escapeHTML(remarks) + '</td>';
-      html += '        <td style="padding:10px 12px; text-align:right; font-weight:700; color:#0f172a;">₹' + displayGross.toLocaleString('en-IN') + '.00</td>';
-      html += '      </tr>';
-    }
-
-    if (discountAmt > 0) {
-      var grossAmt = Number(txn.grossAmount || (amount + discountAmt));
-      if (hasAllocations) {
-        html += '      <tr style="background:#fafafa; font-size:12px; border-bottom:1px solid #e2e8f0;">';
-        html += '        <td colspan="2" style="padding:6px 12px; text-align:right; color:#64748b; font-weight:600;">Gross Due Settled:</td>';
-        html += '        <td style="padding:6px 12px; text-align:right; font-weight:600; color:#334155;">₹' + grossAmt.toLocaleString('en-IN') + '.00</td>';
-        html += '      </tr>';
-      }
-      var discLabel = 'Discount / Concession';
-      if (txn.discountType === 'percentage' && txn.discountValue) {
-        discLabel += ' (' + txn.discountValue + '%)';
-      }
-      html += '      <tr style="background:#fff1f2; font-size:12px; border-bottom:1px solid #e2e8f0; color:#e11d48;">';
-      html += '        <td colspan="2" style="padding:6px 12px; text-align:right; font-weight:600;">' + discLabel + ':</td>';
-      html += '        <td style="padding:6px 12px; text-align:right; font-weight:700;">-₹' + discountAmt.toLocaleString('en-IN') + '.00</td>';
-      html += '      </tr>';
-    }
-
-    html += '      <tr style="background:#f1f5f9; font-weight:700;">';
-    html += '        <td colspan="2" style="padding:10px 12px; text-align:right; font-size:13px; color:#334155;">TOTAL RECEIVED:</td>';
-    html += '        <td style="padding:10px 12px; text-align:right; font-size:14px; color:' + primaryColor + ';">₹' + amount.toLocaleString('en-IN') + '.00</td>';
-    html += '      </tr>';
-    if (currentBalance !== undefined && currentBalance !== null) {
-      var balColor = currentBalance > 0 ? '#d97706' : '#059669';
-      var balText = currentBalance > 0 ? ('₹' + currentBalance.toLocaleString('en-IN') + '.00 Due') : 'Cleared (₹0)';
-      html += '      <tr style="background:#fafafa; font-size:12px;">';
-      html += '        <td colspan="2" style="padding:8px 12px; text-align:right; color:#64748b; font-weight:600;">Remaining Balance:</td>';
-      html += '        <td style="padding:8px 12px; text-align:right; font-weight:700; color:' + balColor + ';">' + balText + '</td>';
-      html += '      </tr>';
-    }
-    html += '    </tbody>';
-    html += '  </table>';
-
-    var inWords = (window.SchoolApp && typeof window.SchoolApp.numberToIndianWords === 'function') ? window.SchoolApp.numberToIndianWords(amount) : '';
-    if (inWords) {
-      html += '  <div style="margin-bottom:16px; padding:8px 12px; background:#f8fafc; border-radius:6px; border:1px solid #e2e8f0; font-size:12px; color:#334155;">';
-      html += '    <strong>Amount in Words:</strong> <span style="font-style:italic; font-weight:600;">' + escapeHTML(inWords) + '</span>';
-      html += '  </div>';
-    }
-
-    // Signature & Footer
-    html += '  <div style="display:flex; justify-content:space-between; align-items:flex-end; margin-top:28px; padding-top:12px;">';
-    html += '    <div style="font-size:11px; color:#94a3b8;">';
-    html += '      <div>Txn Ref: ' + escapeHTML(txn.id || 'N/A') + '</div>';
-    html += '      <div>This is a computer generated digital fee receipt.</div>';
-    html += '    </div>';
-    html += '    <div style="text-align:center;">';
-    if (sigUrl) {
-      html += '      <img src="' + sigUrl + '" alt="Signature" style="max-height:44px; max-width:140px; object-fit:contain; display:block; margin:0 auto 4px auto;" />';
-    }
-    html += '      <div style="width:160px; border-bottom:1.5px dashed #94a3b8; margin:0 auto 4px auto;"></div>';
-    html += '      <div style="font-size:11px; font-weight:600; color:#475569;">Principal / Authorized Signatory</div>';
-    html += '    </div>';
-    html += '  </div>';
-
-    html += '</div>';
-
-    return html;
+        : (student.name || ((student.firstName || '') + ' ' + (student.lastName || '')).trim())
+    }) : null;
+    return window.PitthuFeeLedger.generateFeeReceiptHTML(txn, sObj, currentBalance, isDuplicate, settings, schoolId);
   }
 
   function printFeeReceipt(txnRef, studentRef, isDuplicate) {
@@ -3403,7 +2884,7 @@
     return headMap;
   }
 
-  function showPaymentModal(studentId) {
+  function showPaymentModal(studentId, prefill) {
     if (isImpersonatingViewOnly()) {
       SchoolApp.showToast('View-only mode. Changes not saved during impersonation.', 'warning');
       return;
@@ -3414,7 +2895,10 @@
     }
 
     var s = SchoolApp.store.students.find(function(x) { return x.id === studentId; });
-    if (!s) return;
+    if (!s) {
+      SchoolApp.showToast('Student record not found.', 'error');
+      return;
+    }
 
     // A2: Single client idempotency key per modal session
     var formIdempotencyKey = 'pay_' + (typeof SchoolApp.generateId === 'function'
@@ -3423,10 +2907,18 @@
 
     var stats = getStudentFeeStats(studentId);
     var pendingMap = getStudentPendingDuesByHead(studentId);
-    var defaultGross = stats.outstanding > 0 ? stats.outstanding : 0;
-    var todayStr = new Date().toISOString().split('T')[0];
+    var defaultGross = (prefill && Number(prefill.amount) > 0) ? Number(prefill.amount) : (stats.outstanding > 0 ? stats.outstanding : 0);
+    var todayStr = (prefill && prefill.date) ? String(prefill.date) : new Date().toISOString().split('T')[0];
+    var defaultMode = (prefill && prefill.mode) ? String(prefill.mode) : 'Cash';
+    var defaultRemarks = (prefill && prefill.remarks) ? String(prefill.remarks) : '';
+    var approvalSubmissionId = (prefill && prefill.submissionId) ? String(prefill.submissionId) : '';
 
     var bodyHTML = '<form id="collect-payment-form" class="form-grid">';
+    if (approvalSubmissionId) {
+      bodyHTML += '<div class="form-group full-width" style="padding:10px 12px;background:rgba(16,185,129,0.1);border:1px solid var(--success);border-radius:8px;font-size:12px;color:var(--text-primary);">';
+      bodyHTML += '  <strong>Verifying Parent UPI Payment Request:</strong> Submitting this payment atomically records the receipt and marks the request Approved.';
+      bodyHTML += '</div>';
+    }
     
     // Gross Due Settled (Amount of dues cleared)
     bodyHTML += '<div class="form-group full-width">';
@@ -3523,19 +3015,19 @@
     // Payment Mode
     bodyHTML += '<div class="form-group">';
     bodyHTML += '  <label class="form-label">Payment Mode *</label>';
-    bodyHTML += '  <select id="pay-mode" class="form-select" required><option value="Cash">Cash</option><option value="UPI">UPI</option><option value="Bank Transfer">Bank Transfer</option></select>';
+    bodyHTML += '  <select id="pay-mode" class="form-select" required><option value="Cash"' + (defaultMode === 'Cash' ? ' selected' : '') + '>Cash</option><option value="UPI"' + (defaultMode === 'UPI' ? ' selected' : '') + '>UPI</option><option value="Bank Transfer"' + (defaultMode === 'Bank Transfer' ? ' selected' : '') + '>Bank Transfer</option></select>';
     bodyHTML += '</div>';
 
     // Payment Date
     bodyHTML += '<div class="form-group">';
     bodyHTML += '  <label class="form-label">Date *</label>';
-    bodyHTML += '  <input type="date" id="pay-date" class="form-input" value="' + todayStr + '" required>';
+    bodyHTML += '  <input type="date" id="pay-date" class="form-input" value="' + escapeHTML(todayStr) + '" required>';
     bodyHTML += '</div>';
 
     // Remarks
     bodyHTML += '<div class="form-group full-width">';
     bodyHTML += '  <label class="form-label">Remarks / Notes</label>';
-    bodyHTML += '  <input type="text" id="pay-remarks" class="form-input" placeholder="e.g. Receipt #1234 or UPI Txn ref">';
+    bodyHTML += '  <input type="text" id="pay-remarks" class="form-input" value="' + escapeHTML(defaultRemarks) + '" placeholder="e.g. Receipt #1234 or UPI Txn ref">';
     bodyHTML += '</div>';
 
     bodyHTML += '</form>';
@@ -3871,6 +3363,9 @@
               allocations: isAllocationOpen ? allocations : null,
               timestamp: new Date().toISOString()
             };
+            if (approvalSubmissionId) {
+              newTxn._paymentSubmissionId = approvalSubmissionId;
+            }
 
             var adminName = SchoolApp.currentUser ? (SchoolApp.currentUser.username || SchoolApp.currentUser.firstName || 'admin') : 'admin';
             var sClass = student ? (student.class + (student.section ? '-' + student.section : '')) : '';
@@ -4382,6 +3877,268 @@
     }
   }
 
+  function loadAndRenderPaymentRequests(dataContainer) {
+    if (!SchoolApp.isAdmin() || SchoolApp.isTeacher()) {
+      dataContainer.innerHTML = '<div class="empty-state"><span class="material-icons-round">lock</span><h3>Admin Only</h3><p>Only school administrators can review parent UPI payment requests.</p></div>';
+      return;
+    }
+    var schoolId = SchoolApp.currentSchoolId || (SchoolApp.store && SchoolApp.store.currentSchoolId) || '';
+    if (!Array.isArray(SchoolApp.store.paymentSubmissions) && schoolId && window.firestore && typeof window.firestore.getDocs === 'function') {
+      var db = (SchoolApp && typeof SchoolApp.getDb === 'function') ? SchoolApp.getDb() : window.db;
+      if (db) {
+        SchoolApp.store.paymentSubmissions = [];
+        window.firestore.getDocs(window.firestore.collection(db, 'tenant_data', schoolId, 'payment_submissions')).then(function(snap) {
+          var loaded = [];
+          snap.forEach(function(dSnap) {
+            var d = dSnap.data() || {};
+            d.id = dSnap.id;
+            loaded.push(d);
+          });
+          loaded.sort(function(a, b) {
+            return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+          });
+          SchoolApp.store.paymentSubmissions = loaded;
+          if (state.activeTab === 'requests') renderRequestsTab(dataContainer);
+        }).catch(function(e) {
+          console.warn('[PaymentRequests] Load error:', e);
+        });
+      }
+    }
+    renderRequestsTabNow(dataContainer);
+  }
+
+  function renderRequestsTab(dataContainer) {
+    loadAndRenderPaymentRequests(dataContainer);
+  }
+
+  function renderRequestsTabNow(dataContainer) {
+    var allSubs = Array.isArray(SchoolApp.store.paymentSubmissions) ? SchoolApp.store.paymentSubmissions : [];
+    var filter = state.requestsFilter || 'pending';
+    var filtered = filter === 'all' ? allSubs : allSubs.filter(function(x) { return x && x.status === filter; });
+    var isImp = isImpersonatingViewOnly();
+
+    var pendingCount = allSubs.filter(function(x) { return x && x.status === 'pending'; }).length;
+    var approvedCount = allSubs.filter(function(x) { return x && x.status === 'approved'; }).length;
+    var rejectedCount = allSubs.filter(function(x) { return x && x.status === 'rejected'; }).length;
+
+    var html = '';
+    html += '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">';
+    html += '  <div style="display:flex;gap:8px;flex-wrap:wrap;">';
+    [
+      { id: 'pending', label: 'Pending (' + pendingCount + ')' },
+      { id: 'approved', label: 'Approved (' + approvedCount + ')' },
+      { id: 'rejected', label: 'Rejected (' + rejectedCount + ')' },
+      { id: 'all', label: 'All (' + allSubs.length + ')' }
+    ].forEach(function(opt) {
+      var activeCls = (filter === opt.id) ? 'btn-primary' : 'btn-secondary';
+      html += '<button type="button" class="btn btn-sm ' + activeCls + ' req-filter-btn" data-filter="' + opt.id + '">' + opt.label + '</button>';
+    });
+    html += '  </div>';
+    if (isImp) {
+      html += '<span class="badge badge-warning">View-only (Super Admin Impersonation)</span>';
+    }
+    html += '</div>';
+
+    if (filtered.length === 0) {
+      html += '<div class="empty-state" id="payment-requests-empty-state"><span class="material-icons-round">qr_code_2</span><h3>No Payment Requests</h3><p>No ' + (filter === 'all' ? '' : filter + ' ') + 'parent UPI submissions found.</p></div>';
+      dataContainer.innerHTML = html;
+      dataContainer.querySelectorAll('.req-filter-btn').forEach(function(btn) {
+        btn.addEventListener('click', function() {
+          state.requestsFilter = this.getAttribute('data-filter');
+          render();
+        });
+      });
+      return;
+    }
+
+    html += '<div class="table-container"><table class="data-table" id="payment-requests-table"><thead><tr>';
+    html += '<th>Student & Parent</th><th>Amount</th><th>Current Dues</th><th>UTR / Ref</th><th>Paid Date</th><th>Proof</th><th>Status</th><th>Actions</th>';
+    html += '</tr></thead><tbody>';
+
+    filtered.forEach(function(sub) {
+      var stStats = getStudentFeeStats(sub.studentId);
+      var currentDues = Number(stStats.outstanding || 0);
+      var statusBadge = '<span class="badge badge-warning">Pending</span>';
+      if (sub.status === 'approved') {
+        statusBadge = '<span class="badge badge-success">Approved' + (sub.receiptNo ? ' · ' + escapeHTML(sub.receiptNo) : '') + '</span>';
+      } else if (sub.status === 'rejected') {
+        statusBadge = '<span class="badge badge-danger" title="' + escapeHTML(sub.rejectReason || '') + '">Rejected</span>' +
+          (sub.rejectReason ? '<div style="font-size:11px;color:var(--danger);margin-top:2px;">' + escapeHTML(sub.rejectReason) + '</div>' : '');
+      }
+
+      html += '<tr data-sub-id="' + escapeHTML(sub.id) + '">';
+      html += '  <td><strong>' + escapeHTML(sub.studentName || sub.studentId) + '</strong> <span style="font-size:11px;color:var(--text-muted);">(' + escapeHTML(sub.className || '—') + ')</span><div style="font-size:11px;color:var(--text-muted);">' + escapeHTML(sub.parentEmail || '—') + '</div></td>';
+      html += '  <td><strong>₹' + Number(sub.amount || 0).toLocaleString('en-IN') + '</strong></td>';
+      html += '  <td>₹' + currentDues.toLocaleString('en-IN') + '</td>';
+      html += '  <td><code>' + escapeHTML(sub.utr || '—') + '</code></td>';
+      html += '  <td>' + escapeHTML(sub.paidOn || '—') + '</td>';
+      html += '  <td>' + (sub.proofPath ? '<button type="button" class="btn btn-secondary btn-xs req-view-proof-btn" data-id="' + escapeHTML(sub.id) + '">View Proof</button>' : '<span style="font-size:11px;color:var(--text-muted);">None</span>') + '</td>';
+      html += '  <td>' + statusBadge + '</td>';
+      html += '  <td><div style="display:flex;gap:6px;flex-wrap:wrap;">';
+      if (sub.status === 'pending' && SchoolApp.isAdmin() && !isImp) {
+        html += '    <button type="button" class="btn btn-primary btn-xs req-approve-btn" data-id="' + escapeHTML(sub.id) + '">Approve</button>';
+        html += '    <button type="button" class="btn btn-danger btn-xs req-reject-btn" data-id="' + escapeHTML(sub.id) + '">Reject</button>';
+      } else {
+        html += '    <span style="font-size:11px;color:var(--text-muted);">—</span>';
+      }
+      html += '  </div></td>';
+      html += '</tr>';
+    });
+
+    html += '</tbody></table></div>';
+    dataContainer.innerHTML = html;
+
+    dataContainer.querySelectorAll('.req-filter-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        state.requestsFilter = this.getAttribute('data-filter');
+        render();
+      });
+    });
+
+    dataContainer.querySelectorAll('.req-view-proof-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var subId = this.getAttribute('data-id');
+        previewSubmissionProof(subId);
+      });
+    });
+
+    dataContainer.querySelectorAll('.req-approve-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var subId = this.getAttribute('data-id');
+        var sub = allSubs.find(function(x) { return x && x.id === subId; });
+        if (!sub || sub.status !== 'pending') return;
+        showPaymentModal(sub.studentId, {
+          amount: Number(sub.amount || 0),
+          mode: 'UPI',
+          date: sub.paidOn || new Date().toISOString().split('T')[0],
+          remarks: 'Parent UPI UTR: ' + (sub.utr || ''),
+          submissionId: sub.id
+        });
+      });
+    });
+
+    dataContainer.querySelectorAll('.req-reject-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var subId = this.getAttribute('data-id');
+        var sub = allSubs.find(function(x) { return x && x.id === subId; });
+        if (!sub || sub.status !== 'pending') return;
+        openRejectPaymentModal(sub);
+      });
+    });
+  }
+
+  async function previewSubmissionProof(submissionId) {
+    if (!SchoolApp.isAdmin() || SchoolApp.isTeacher()) {
+      SchoolApp.showToast('Access denied.', 'error');
+      return;
+    }
+    var schoolId = SchoolApp.currentSchoolId || (SchoolApp.store && SchoolApp.store.currentSchoolId) || '';
+    var authUser = window.auth && window.auth.currentUser;
+    if (!schoolId || !authUser) {
+      SchoolApp.showToast('Please sign in again to view payment proofs.', 'error');
+      return;
+    }
+    try {
+      SchoolApp.showLoader('Loading proof preview...');
+      var idToken = await authUser.getIdToken();
+      var resp = await fetch('/api/parents?action=admin-proof-url', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + idToken
+        },
+        body: JSON.stringify({ schoolId: schoolId, submissionId: submissionId })
+      });
+      var data = await resp.json().catch(function() { return {}; });
+      SchoolApp.hideLoader();
+      if (!resp.ok || !data.url) {
+        SchoolApp.showToast(data.error || 'Could not load proof preview.', 'error');
+        return;
+      }
+      var previewHtml = '';
+      if (String(data.mimeType || '').toLowerCase() === 'application/pdf') {
+        previewHtml = '<div style="text-align:center;"><iframe src="' + escapeHTML(data.url) + '" style="width:100%;height:460px;border:1px solid var(--border-color);border-radius:8px;"></iframe><div style="margin-top:8px;"><a href="' + escapeHTML(data.url) + '" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">Open PDF in New Tab</a></div></div>';
+      } else {
+        previewHtml = '<div style="text-align:center;"><img src="' + escapeHTML(data.url) + '" alt="Payment Proof" style="max-width:100%;max-height:480px;border-radius:8px;border:1px solid var(--border-color);object-fit:contain;" /></div>';
+      }
+      SchoolApp.showModal('Payment Proof Preview', previewHtml, '<button class="btn btn-secondary" onclick="SchoolApp.closeModal()">Close</button>');
+    } catch (err) {
+      SchoolApp.hideLoader();
+      SchoolApp.showToast('Failed to load proof: ' + (err && err.message ? err.message : 'Error'), 'error');
+    }
+  }
+
+  function openRejectPaymentModal(sub) {
+    if (isImpersonatingViewOnly()) {
+      SchoolApp.showToast('View-only mode. Changes not saved during impersonation.', 'warning');
+      return;
+    }
+    if (!SchoolApp.isAdmin() || SchoolApp.isTeacher()) {
+      SchoolApp.showToast('Access denied.', 'error');
+      return;
+    }
+    var bodyHTML = '<div style="margin-bottom:12px;font-size:13px;">Reject UPI payment request of <strong>₹' + Number(sub.amount || 0).toLocaleString('en-IN') + '</strong> for <strong>' + escapeHTML(sub.studentName || sub.studentId) + '</strong> (UTR: <code>' + escapeHTML(sub.utr || '') + '</code>)?</div>';
+    bodyHTML += '<div class="form-group"><label class="form-label">Rejection Reason *</label>';
+    bodyHTML += '<textarea id="reject-submission-reason" class="form-textarea" rows="3" maxlength="300" placeholder="e.g. UTR not found in school bank statement" required></textarea></div>';
+    var footerHTML = '<button class="btn btn-secondary" onclick="SchoolApp.closeModal()">Cancel</button>';
+    footerHTML += '<button class="btn btn-danger" id="confirm-reject-submission-btn">Confirm Reject</button>';
+    SchoolApp.showModal('Reject Payment Submission', bodyHTML, footerHTML);
+
+    var btn = document.getElementById('confirm-reject-submission-btn');
+    if (btn) {
+      btn.addEventListener('click', async function() {
+        var reasonEl = document.getElementById('reject-submission-reason');
+        var reason = reasonEl ? String(reasonEl.value || '').trim() : '';
+        if (!reason) {
+          SchoolApp.showToast('Please enter a reason for rejection.', 'error');
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          SchoolApp.showToast('No internet — cannot update submission offline.', 'error');
+          return;
+        }
+        var schoolId = SchoolApp.currentSchoolId || (SchoolApp.store && SchoolApp.store.currentSchoolId) || '';
+        var fs = window.firestore;
+        var db = (SchoolApp && typeof SchoolApp.getDb === 'function') ? SchoolApp.getDb() : window.db;
+        if (!schoolId || !fs || !db || typeof fs.runTransaction !== 'function') {
+          SchoolApp.showToast('Database connection unavailable.', 'error');
+          return;
+        }
+        btn.disabled = true;
+        try {
+          var subRef = fs.doc(db, 'tenant_data', schoolId, 'payment_submissions', sub.id);
+          var reviewer = (SchoolApp.currentUser && (SchoolApp.currentUser.name || SchoolApp.currentUser.username || SchoolApp.currentUser.email)) || 'Admin';
+          await fs.runTransaction(db, async function(tx) {
+            var snap = await tx.get(subRef);
+            var exists = snap && (typeof snap.exists === 'function' ? snap.exists() : !!snap.exists);
+            if (!exists) throw new Error('Submission not found.');
+            var data = typeof snap.data === 'function' ? snap.data() : (snap.data || {});
+            if (data.status !== 'pending') throw new Error('ALREADY_PROCESSED: Already ' + data.status);
+            tx.update(subRef, {
+              status: 'rejected',
+              rejectReason: reason,
+              reviewedBy: reviewer,
+              reviewedAt: new Date().toISOString()
+            });
+          });
+          if (Array.isArray(SchoolApp.store.paymentSubmissions)) {
+            var localSub = SchoolApp.store.paymentSubmissions.find(function(x) { return x && x.id === sub.id; });
+            if (localSub) {
+              localSub.status = 'rejected';
+              localSub.rejectReason = reason;
+            }
+          }
+          SchoolApp.closeModal();
+          SchoolApp.showToast('Payment submission rejected.', 'info');
+          render();
+        } catch (err) {
+          SchoolApp.showToast('Reject failed: ' + (err && err.message ? err.message : 'Error'), 'error');
+          btn.disabled = false;
+        }
+      });
+    }
+  }
+
   function attachStaticEvents() {
     // Tab toggles
     var tabBtnStudents = document.getElementById('btn-tab-students');
@@ -4404,6 +4161,14 @@
     if (tabBtnLedger) {
       tabBtnLedger.addEventListener('click', function() {
         state.activeTab = 'ledger';
+        render();
+      });
+    }
+
+    var tabBtnRequests = document.getElementById('btn-tab-requests');
+    if (tabBtnRequests) {
+      tabBtnRequests.addEventListener('click', function() {
+        state.activeTab = 'requests';
         render();
       });
     }

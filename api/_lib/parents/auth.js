@@ -136,8 +136,8 @@ async function authenticateParentRequest(req, res, moduleKey) {
         exams: pp.exams !== undefined ? pp.exams : (pp.allowExams !== undefined ? pp.allowExams : false),
         reportCards: pp.reportCards !== undefined ? pp.reportCards : (pp.allowReportCards !== undefined ? pp.allowReportCards : false),
         notices: pp.notices !== undefined ? pp.notices : (pp.allowNotices !== undefined ? pp.allowNotices : true),
-        fees: pp.fees !== undefined ? pp.fees : (pp.allowFees !== undefined ? pp.allowFees : true),
-        feePayment: pp.feePayment !== undefined ? pp.feePayment : (pp.allowUpiPayment !== undefined ? pp.allowUpiPayment : true)
+        fees: pp.fees !== undefined ? pp.fees === true : (pp.allowFees !== undefined ? pp.allowFees === true : false),
+        feePayment: pp.feePayment !== undefined ? pp.feePayment === true : (pp.allowUpiPayment !== undefined ? pp.allowUpiPayment === true : false)
       },
       schoolName: settings.schoolName || settings.schoolInfo?.name || rootData.school_name || schoolId,
       logoUrl: settings.logoStorageUrl || settings.logoUrl || settings.schoolLogo || '',
@@ -155,7 +155,7 @@ async function authenticateParentRequest(req, res, moduleKey) {
   if (moduleKey) {
     const modules = portalConfig.modules || {};
     let isModuleActive = true;
-    if (moduleKey === 'exams' || moduleKey === 'reportCards') {
+    if (moduleKey === 'exams' || moduleKey === 'reportCards' || moduleKey === 'fees' || moduleKey === 'feePayment') {
       isModuleActive = modules[moduleKey] === true;
     } else {
       isModuleActive = modules[moduleKey] !== false;

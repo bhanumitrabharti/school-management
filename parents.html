@@ -1043,9 +1043,37 @@
             <!-- Result summary + Marks table injected here -->
           </div>
         </div>
+        <!-- SUBVIEW 5: Fees & Payments -->
+        <div id="subview-fees" class="hidden">
+          <div id="fees-content-container">
+            <!-- Fees KPI, due list, UPI QR, proof submission form & recent payments injected here -->
+          </div>
+        </div>
       </div>
     </div>
   </main>
+
+  <!-- Receipt Modal -->
+  <div id="modal-receipt-overlay" class="modal-overlay hidden">
+    <div class="modal-card" style="max-width:740px;">
+      <div class="modal-header">
+        <div>
+          <h3>Official Fee Receipt</h3>
+          <div style="font-size:0.78rem;color:var(--muted);margin-top:2px;">Read-only digital receipt matching school ledger</div>
+        </div>
+        <button type="button" class="icon-btn" id="btn-close-receipt-modal">
+          <span class="material-icons-round">close</span>
+        </button>
+      </div>
+      <div id="modal-receipt-body" style="max-height:70vh;overflow-y:auto;"></div>
+      <div style="margin-top:16px;display:flex;justify-content:flex-end;gap:10px;">
+        <button type="button" class="btn btn-primary btn-sm" id="btn-print-receipt-modal">
+          <span class="material-icons-round" style="font-size:16px;">print</span> Print / Save PDF
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-close-receipt-modal-2">Close</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Notice Detail Modal -->
   <div id="modal-notice-overlay" class="modal-overlay hidden">
@@ -1074,7 +1102,9 @@
     <div style="margin-top:4px;font-size:0.75rem;color:var(--muted);">Single Source of Truth &bull; Zero Duplicate Storage &bull; End-to-End Encrypted OTP</div>
   </footer>
 
-  <!-- Firebase Auth SDK (Modular) -->
-  <script type="module" src="js/parents.js?v=v100"></script>
+  <!-- Firebase Auth SDK & Vendored Helpers -->
+  <script src="js/vendor-qrcode.min.js?v=v101"></script>
+  <script src="js/fee-ledger-core.js?v=v101"></script>
+  <script type="module" src="js/parents.js?v=v101"></script>
 </body>
 </html>

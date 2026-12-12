@@ -141,7 +141,7 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v100';
+window.APP_VERSION = window.APP_VERSION || 'v101';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
@@ -813,7 +813,7 @@ window.SchoolApp = {
       var payload = {
         schoolId: String(sid).slice(0, 64),
         role: String(role).slice(0, 16),
-        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v100').slice(0, 24),
+        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v101').slice(0, 24),
         stage: String(stage || 'unknown').slice(0, 40),
         errorCode: String(errorCode || 'unknown').slice(0, 80),
         userAgentFamily: this.getUserAgentFamily()
@@ -1336,6 +1336,10 @@ window.SchoolApp = {
       try { this._teacherAttListenerUnsubscribe(); } catch (e) {}
       this._teacherAttListenerUnsubscribe = null;
     }
+    if (this._paymentSubmissionsUnsubscribe) {
+      try { this._paymentSubmissionsUnsubscribe(); } catch (e) {}
+      this._paymentSubmissionsUnsubscribe = null;
+    }
   },
 
   resetTenantSession: function(newSchoolId) {
@@ -1637,6 +1641,81 @@ window.SchoolApp = {
         });
       }
     }
+    if (this.isAdmin() && !this.isTeacher() && typeof this.listenToPaymentSubmissions === 'function') {
+      this.listenToPaymentSubmissions(schoolId);
+    }
+  },
+
+  listenToPaymentSubmissions: function(schoolId) {
+    var self = this;
+    if (!schoolId || !this.isAdmin() || this.isTeacher()) return;
+    if (!window.firestore || typeof window.firestore.onSnapshot !== 'function') return;
+    var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function') ? window.SchoolApp.getDb() : window.db;
+    if (!db) return;
+
+    if (this._paymentSubmissionsUnsubscribe) {
+      try { this._paymentSubmissionsUnsubscribe(); } catch (_) {}
+      this._paymentSubmissionsUnsubscribe = null;
+    }
+
+    var collRef = window.firestore.collection(db, 'tenant_data', schoolId, 'payment_submissions');
+    var firstLoad = true;
+    var seenPendingIds = new Set();
+
+    this._paymentSubmissionsUnsubscribe = window.firestore.onSnapshot(collRef, function(snap) {
+      if (!self.store) self.store = {};
+      var items = [];
+      var newPendingCount = 0;
+      snap.forEach(function(docSnap) {
+        var d = docSnap.data() || {};
+        d.id = docSnap.id;
+        items.push(d);
+        if (d.status === 'pending') {
+          if (!firstLoad && !seenPendingIds.has(d.id)) {
+            newPendingCount++;
+          }
+          seenPendingIds.add(d.id);
+        }
+      });
+      items.sort(function(a, b) {
+        return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+      });
+      self.store.paymentSubmissions = items;
+
+      if (!firstLoad && newPendingCount > 0) {
+        if (!self.store.notifications) self.store.notifications = [];
+        var latestPending = items.find(function(x) { return x.status === 'pending'; });
+        if (latestPending) {
+          self.store.notifications.unshift({
+            id: 'notif_' + latestPending.id,
+            type: 'payment_submission',
+            title: 'New UPI Payment Submission',
+            message: (latestPending.studentName || 'Student') + ' submitted UPI proof of ₹' + Number(latestPending.amount || 0).toLocaleString('en-IN') + ' (UTR: ' + (latestPending.utr || '') + ')',
+            timestamp: latestPending.createdAt || new Date().toISOString(),
+            read: false
+          });
+          if (typeof self.updateNotificationBadge === 'function') self.updateNotificationBadge();
+        }
+        if (typeof self.showToast === 'function') {
+          self.showToast('New parent UPI payment submission received (' + newPendingCount + '). Check Fees → Payment Requests.', 'info');
+        }
+      }
+      firstLoad = false;
+
+      var pendTotal = items.filter(function(x) { return x.status === 'pending'; }).length;
+      var badgeEl = document.getElementById('payment-requests-badge');
+      if (badgeEl) {
+        badgeEl.textContent = pendTotal > 0 ? String(pendTotal) : '';
+        badgeEl.style.display = pendTotal > 0 ? 'inline-flex' : 'none';
+      }
+      if (self.currentPage === 'fees' && window.FeesModule && typeof window.FeesModule.render === 'function') {
+        window.FeesModule.render();
+      }
+    }, function(err) {
+      if (err && err.code !== 'permission-denied') {
+        console.warn('[PaymentSubmissions Listener] error:', err && err.message ? err.message : err);
+      }
+    });
   },
 
   initStudentsSubcollectionListener: function(schoolId) {
@@ -3248,15 +3327,20 @@ window.SchoolApp = {
 
     var yr = String((txn && txn.date ? txn.date : new Date().toISOString()).slice(0, 4));
     var mo = String((txn && txn.date ? txn.date : new Date().toISOString()).slice(5, 7)) || 'unknown';
+    var pendingSubmissionId = (txn && txn._paymentSubmissionId) ? String(txn._paymentSubmissionId) : '';
+    if (txn && txn._paymentSubmissionId) {
+      delete txn._paymentSubmissionId;
+    }
+    var cleanMemoryTxn = txn;
 
     if (!this.store.fees) this.store.fees = [];
-    var prevStoreIdx = this.store.fees.findIndex(function(f) { return f.id === txn.id; });
+    var prevStoreIdx = this.store.fees.findIndex(function(f) { return f.id === cleanMemoryTxn.id; });
     var hadPrevStoreItem = prevStoreIdx !== -1;
     var prevStoreItem = hadPrevStoreItem ? this.store.fees[prevStoreIdx] : null;
     if (hadPrevStoreItem) {
-      this.store.fees[prevStoreIdx] = txn;
+      this.store.fees[prevStoreIdx] = cleanMemoryTxn;
     } else {
-      this.store.fees.push(txn);
+      this.store.fees.push(cleanMemoryTxn);
     }
 
     var hadYearArray = Boolean(this._feesYears[yr]);
@@ -3317,10 +3401,28 @@ window.SchoolApp = {
         var schoolCode = this.getSchoolCode((this.store && this.store.settings) || {}, currentSchoolId);
         var self = this;
 
+        var subId = pendingSubmissionId;
+        var subRef = (subId && fs && db) ? fs.doc(db, 'tenant_data', currentSchoolId, 'payment_submissions', subId) : null;
+        var cleanTxnToSave = Object.assign({}, txn);
+        delete cleanTxnToSave._paymentSubmissionId;
+        var reviewerName = (this.currentUser && (this.currentUser.name || this.currentUser.username || this.currentUser.email)) || 'Admin';
+
         var txnResult = await fs.runTransaction(db, async function(transaction) {
           // Reads first
           var monthSnap = await transaction.get(docRef);
           var counterSnap = counterRef ? await transaction.get(counterRef) : null;
+          var subSnap = subRef ? await transaction.get(subRef) : null;
+
+          if (subRef) {
+            var sExists = subSnap && (typeof subSnap.exists === 'function' ? subSnap.exists() : !!subSnap.exists);
+            if (!sExists) {
+              throw new Error('SUBMISSION_NOT_FOUND: Payment submission no longer exists.');
+            }
+            var sData = (typeof subSnap.data === 'function') ? subSnap.data() : (subSnap.data || {});
+            if (sData.status !== 'pending') {
+              throw new Error('ALREADY_PROCESSED: Submission already ' + (sData.status || 'processed') + '.');
+            }
+          }
 
           var serverTxns = [];
           if (monthSnap && (typeof monthSnap.exists === 'function' ? monthSnap.exists() : monthSnap.exists)) {
@@ -3362,6 +3464,17 @@ window.SchoolApp = {
           var updatedTxns = serverTxns.slice();
           updatedTxns.push(JSON.parse(JSON.stringify(txn)));
           transaction.set(docRef, { transactions: updatedTxns });
+
+          if (subRef) {
+            transaction.update(subRef, {
+              status: 'approved',
+              txnId: txn.id,
+              receiptNo: txn.receiptNo || null,
+              reviewedBy: reviewerName,
+              reviewedAt: new Date().toISOString(),
+              rejectReason: null
+            });
+          }
 
           return { alreadyExists: false, txn: txn };
         });
@@ -3437,6 +3550,9 @@ window.SchoolApp = {
         if (isNetworkErr) {
           this._lastFeeSaveBlockedReason = 'offline';
           this.showToast('No internet — fee payment needs a connection. Nothing was saved. Please retry when online.', 'error');
+        } else if (errMsg.indexOf('ALREADY_PROCESSED') !== -1) {
+          this._lastFeeSaveBlockedReason = 'already_processed';
+          this.showToast('This payment submission has already been processed.', 'warning');
         } else {
           this.showToast('Save failed: ' + (errMsg || 'Check connection'), 'error');
         }
@@ -3457,14 +3573,44 @@ window.SchoolApp = {
     }
 
     try {
+      var legacyFs = window.firestore;
+      var legacyDb = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
+      if (pendingSubmissionId && legacyFs && legacyDb && typeof legacyFs.runTransaction === 'function') {
+        var legSubRef = legacyFs.doc(legacyDb, 'tenant_data', currentSchoolId, 'payment_submissions', pendingSubmissionId);
+        var legReviewer = (this.currentUser && (this.currentUser.name || this.currentUser.username || this.currentUser.email)) || 'Admin';
+        await legacyFs.runTransaction(legacyDb, async function(tx) {
+          var sSnap = await tx.get(legSubRef);
+          if (!sSnap || !(typeof sSnap.exists === 'function' ? sSnap.exists() : sSnap.exists)) {
+            throw new Error('SUBMISSION_NOT_FOUND');
+          }
+          var sData = typeof sSnap.data === 'function' ? sSnap.data() : sSnap.data;
+          if (sData.status !== 'pending') {
+            throw new Error('ALREADY_PROCESSED: Submission already ' + (sData.status || 'processed'));
+          }
+          tx.update(legSubRef, {
+            status: 'approved',
+            txnId: cleanMemoryTxn.id,
+            receiptNo: cleanMemoryTxn.receiptNo || null,
+            reviewedBy: legReviewer,
+            reviewedAt: new Date().toISOString(),
+            rejectReason: null
+          });
+        });
+      }
       var saveOk = await this.save(bypassLoader);
       if (!saveOk && logEntry && logEntry.id && this.store.feeActivityLog) {
         this.store.feeActivityLog = this.store.feeActivityLog.filter(function(l) { return l && l.id !== logEntry.id; });
       }
       return saveOk;
     } catch (err) {
+      rollbackMemoryStore();
       if (logEntry && logEntry.id && this.store.feeActivityLog) {
         this.store.feeActivityLog = this.store.feeActivityLog.filter(function(l) { return l && l.id !== logEntry.id; });
+      }
+      if (err && String(err.message || '').indexOf('ALREADY_PROCESSED') !== -1) {
+        this._lastFeeSaveBlockedReason = 'already_processed';
+        this.showToast('This payment submission has already been processed.', 'warning');
+        return false;
       }
       throw err;
     }

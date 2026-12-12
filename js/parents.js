@@ -1,7 +1,7 @@
 /**
  * js/parents.js
  * Pitthu Parent Portal — Lightweight Client Controller
- * Version: v100
+ * Version: v101
  *
  * Handles:
  *   - Turnstile verification
@@ -14,7 +14,7 @@
  */
 
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js';
-import { getAuth, signInWithCustomToken, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js';
+import { getAuth, signInWithCustomToken, onAuthStateChanged, signOut, connectAuthEmulator } from 'https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js';
 
 // Firebase Client Configuration
 const firebaseConfig = {
@@ -28,6 +28,11 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
+if (typeof location !== 'undefined' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  try {
+    connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  } catch (_) {}
+}
 
 // Application State
 const state = {
@@ -54,6 +59,8 @@ function sanitizeContextForCache(schools) {
   return schools.map(s => ({
     schoolId: s.schoolId,
     schoolName: s.schoolName,
+    toggles: s.toggles || {},
+    hasUpiId: Boolean(s.hasUpiId),
     portalSettings: {
       theme: s.portalSettings && s.portalSettings.theme,
       branding: s.portalSettings && s.portalSettings.branding,
@@ -159,6 +166,14 @@ const elements = {
   subviewExams: document.getElementById('subview-exams'),
   examTermSelect: document.getElementById('exam-term-select'),
   examResultsContainer: document.getElementById('exam-results-container'),
+
+  subviewFees: document.getElementById('subview-fees'),
+  feesContentContainer: document.getElementById('fees-content-container'),
+  modalReceiptOverlay: document.getElementById('modal-receipt-overlay'),
+  modalReceiptBody: document.getElementById('modal-receipt-body'),
+  btnCloseReceiptModal: document.getElementById('btn-close-receipt-modal'),
+  btnCloseReceiptModal2: document.getElementById('btn-close-receipt-modal-2'),
+  btnPrintReceiptModal: document.getElementById('btn-print-receipt-modal'),
   
   btnThemeToggle: document.getElementById('btn-theme-toggle'),
   themeIcon: document.getElementById('theme-icon'),
@@ -406,6 +421,28 @@ async function loadDashboardSummaries(student, school) {
       }
     })();
   }
+
+  // 5. Fees Summary
+  if (toggles.fees === true) {
+    (async () => {
+      const summaryEl = document.getElementById('card-summary-fees');
+      if (!summaryEl) return;
+      try {
+        const feeData = await callParentApi('fees');
+        if (state.activeStudentId !== studentId) return;
+        const due = Number((feeData.summary && feeData.summary.totalDueNow) || 0);
+        const overdue = Number((feeData.summary && feeData.summary.overdue) || 0);
+        if (due <= 0) {
+          summaryEl.innerHTML = `<span style="color:var(--green);font-weight:600;"><span class="material-icons-round" style="font-size:14px;vertical-align:-2px;margin-right:3px;">check_circle</span>No pending dues</span>`;
+        } else {
+          const overHtml = overdue > 0 ? ` <span style="color:var(--red);font-size:0.75rem;">(₹${overdue.toLocaleString('en-IN')} overdue)</span>` : '';
+          summaryEl.innerHTML = `<span>Due now: <strong style="color:var(--amber);">₹${due.toLocaleString('en-IN')}</strong>${overHtml}</span>`;
+        }
+      } catch (_) {
+        summaryEl.innerHTML = `<span style="color:var(--muted);opacity:0.7;">Fee summary unavailable</span>`;
+      }
+    })();
+  }
 }
 
 // --- Turnstile Setup ---
@@ -483,6 +520,9 @@ function startResendCountdown(seconds) {
 
 // --- API Helpers ---
 async function callParentApi(action, params = {}) {
+  if (typeof auth.authStateReady === 'function') {
+    try { await auth.authStateReady(); } catch (_) {}
+  }
   const user = auth.currentUser;
   let idToken = '';
   if (user) {
@@ -879,6 +919,13 @@ function renderStudentDashboard(school) {
       icon: 'fact_check',
       desc: 'Subject marks, overall percentage, grades, division, and class ranking.',
       active: toggles.exams === true
+    },
+    {
+      key: 'fees',
+      name: 'Fees & Payments',
+      icon: 'account_balance_wallet',
+      desc: 'View fee dues, payment history, receipts, and submit UPI payment proof.',
+      active: toggles.fees === true
     }
   ];
 
@@ -939,14 +986,16 @@ function openModuleView(moduleKey, forceReload = false) {
     elements.subviewAttendance,
     elements.subviewTimetable,
     elements.subviewNotices,
-    elements.subviewExams
-  ].forEach(el => el.classList.add('hidden'));
+    elements.subviewExams,
+    elements.subviewFees
+  ].forEach(el => { if (el) el.classList.add('hidden'); });
 
   const titles = {
     attendance: '📅 Attendance Record',
     timetable: '🗓️ Class Timetable',
     notices: '📢 Notices & Circulars',
-    exams: '📊 Examination Results'
+    exams: '📊 Examination Results',
+    fees: '💰 Fees & UPI Payments'
   };
   elements.subviewHeaderTitle.textContent = titles[moduleKey] || 'Module Details';
 
@@ -962,6 +1011,9 @@ function openModuleView(moduleKey, forceReload = false) {
   } else if (moduleKey === 'exams') {
     elements.subviewExams.classList.remove('hidden');
     loadExamsView(forceReload);
+  } else if (moduleKey === 'fees') {
+    if (elements.subviewFees) elements.subviewFees.classList.remove('hidden');
+    loadFeesView(forceReload);
   }
 }
 
@@ -1380,6 +1432,380 @@ async function loadTermResult(termId) {
   }
 }
 
+// --- SUBVIEW 5: Fees & UPI Payment Proof ---
+async function preparePaymentProofFile(file) {
+  if (!file) return null;
+  const maxBytes = 1024 * 1024;
+  const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'application/pdf'];
+  const type = String(file.type || '').toLowerCase();
+
+  if (!allowed.includes(type)) {
+    throw new Error('Only JPG, PNG, or PDF files are allowed.');
+  }
+
+  if (type === 'application/pdf') {
+    if (file.size > maxBytes) {
+      throw new Error('PDF file exceeds 1 MB limit.');
+    }
+    const dataUrl = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(new Error('Failed to read PDF file.'));
+      r.readAsDataURL(file);
+    });
+    return { fileName: file.name, mimeType: 'application/pdf', dataUrl };
+  }
+
+  // Image: compress client-side to <= 1 MB if needed (or resize down to max 1280px)
+  const dataUrl = await new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error('Failed to read image file.'));
+    r.readAsDataURL(file);
+  });
+
+  if (file.size <= 850 * 1024) {
+    return {
+      fileName: file.name,
+      mimeType: type === 'image/jpg' ? 'image/jpeg' : type,
+      dataUrl
+    };
+  }
+
+  const img = await new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => resolve(im);
+    im.onerror = () => reject(new Error('Invalid image file.'));
+    im.src = dataUrl;
+  });
+
+  const maxDim = 1280;
+  let w = img.width;
+  let h = img.height;
+  if (w > maxDim || h > maxDim) {
+    const scale = Math.min(maxDim / w, maxDim / h);
+    w = Math.max(1, Math.round(w * scale));
+    h = Math.max(1, Math.round(h * scale));
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, w, h);
+
+  let compressed = canvas.toDataURL('image/jpeg', 0.78);
+  if (Math.ceil((compressed.split(',')[1] || '').length * 0.75) > maxBytes) {
+    compressed = canvas.toDataURL('image/jpeg', 0.55);
+  }
+  if (Math.ceil((compressed.split(',')[1] || '').length * 0.75) > maxBytes) {
+    throw new Error('Image could not be compressed below 1 MB.');
+  }
+
+  return { fileName: file.name.replace(/\.[^.]+$/, '.jpg'), mimeType: 'image/jpeg', dataUrl: compressed };
+}
+
+function buildUpiUri(upi, amount) {
+  const pa = encodeURIComponent(upi.upiId || '');
+  const pn = encodeURIComponent(upi.schoolName || 'School');
+  const am = encodeURIComponent(Number(amount || 0).toFixed(2).replace(/\.00$/, ''));
+  const tn = encodeURIComponent(upi.defaultNote || 'School Fee');
+  return `upi://pay?pa=${pa}&pn=${pn}&am=${am}&cu=INR&tn=${tn}`;
+}
+
+function renderUpiQrCanvas(canvas, uri) {
+  if (!canvas || typeof window.qrcode !== 'function' || !uri) return;
+  try {
+    const qr = window.qrcode(0, 'M');
+    qr.addData(uri);
+    qr.make();
+    const count = qr.getModuleCount();
+    const cell = 5;
+    const margin = 12;
+    const size = count * cell + margin * 2;
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#0f172a';
+    for (let r = 0; r < count; r++) {
+      for (let c = 0; c < count; c++) {
+        if (qr.isDark(r, c)) {
+          ctx.fillRect(margin + c * cell, margin + r * cell, cell, cell);
+        }
+      }
+    }
+  } catch (e) {
+    console.warn('[Parents Fees] QR render failed:', e);
+  }
+}
+
+async function loadFeesView() {
+  const container = elements.feesContentContainer;
+  if (!container) return;
+  container.innerHTML = '<div class="state-container"><span class="material-icons-round">sync</span><h4>Loading Fee Ledger...</h4></div>';
+
+  try {
+    const data = await callParentApi('fees');
+    const summary = data.summary || {};
+    const dueList = Array.isArray(data.dueList) ? data.dueList : [];
+    const recentPayments = Array.isArray(data.recentPayments) ? data.recentPayments : [];
+    const submissions = Array.isArray(data.submissions) ? data.submissions : [];
+    const upi = data.upi || { enabled: false };
+
+    const totalDue = Number(summary.totalDueNow || 0);
+    const overdue = Number(summary.overdue || 0);
+    const paidSession = Number(summary.paidThisSession || 0);
+    const balance = Number(summary.balance || 0);
+
+    let html = `
+      <div class="stats-grid" id="parent-fees-kpi-grid" style="margin-bottom:20px;">
+        <div class="stat-card">
+          <div class="stat-label">Total Due Now</div>
+          <div class="stat-value" id="fee-kpi-due" style="color:${totalDue > 0 ? 'var(--amber)' : 'var(--green)'};">₹${totalDue.toLocaleString('en-IN')}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Overdue</div>
+          <div class="stat-value" id="fee-kpi-overdue" style="color:${overdue > 0 ? 'var(--red)' : 'var(--ink)'};">₹${overdue.toLocaleString('en-IN')}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Paid This Session</div>
+          <div class="stat-value" id="fee-kpi-paid-session" style="color:var(--green);">₹${paidSession.toLocaleString('en-IN')}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Net Balance</div>
+          <div class="stat-value" id="fee-kpi-balance">₹${balance.toLocaleString('en-IN')}</div>
+        </div>
+      </div>
+    `;
+
+    // Due List Table
+    html += `<div class="card" style="margin-bottom:20px;padding:18px;">`;
+    html += `<h3 style="margin:0 0 12px 0;font-size:1rem;">Pending Fee Dues (${dueList.length})</h3>`;
+    if (dueList.length === 0) {
+      html += `<div style="padding:14px;background:var(--surface-subtle);border-radius:8px;color:var(--green);font-weight:600;display:flex;align-items:center;gap:8px;"><span class="material-icons-round">check_circle</span> All fee dues are cleared for this student.</div>`;
+    } else {
+      html += `<div style="overflow-x:auto;"><table class="data-table" style="width:100%;border-collapse:collapse;"><thead><tr><th>Fee Head</th><th>Month / Description</th><th>Due Date</th><th class="right">Remaining</th><th>Status</th></tr></thead><tbody>`;
+      dueList.forEach(d => {
+        const badge = d.isOverdue
+          ? '<span class="badge badge-danger">Overdue</span>'
+          : (d.isPartiallyPaid ? '<span class="badge badge-warning">Partial</span>' : '<span class="badge badge-info">Due</span>');
+        html += `<tr>
+          <td><strong>${escapeHTML(d.feeHeadName)}</strong></td>
+          <td>${escapeHTML(d.feeMonthFormatted || d.description)}</td>
+          <td>${escapeHTML(d.dueDate || '—')}</td>
+          <td class="right"><strong>₹${Number(d.remaining || 0).toLocaleString('en-IN')}</strong></td>
+          <td>${badge}</td>
+        </tr>`;
+      });
+      html += `</tbody></table></div>`;
+    }
+    html += `</div>`;
+
+    // Pay via UPI + Submit Proof Card (ONLY when settings.upiId is configured)
+    if (upi.enabled && upi.upiId) {
+      const todayIso = new Date().toISOString().split('T')[0];
+      const maxAllowed = Math.max(0, totalDue * 2);
+      const defPayAmt = totalDue > 0 ? totalDue : 0;
+
+      html += `<div class="card" id="parent-upi-pay-card" style="margin-bottom:20px;padding:18px;border:1px solid var(--border);">`;
+      html += `<h3 style="margin:0 0 6px 0;font-size:1rem;">Pay via UPI & Submit Proof</h3>`;
+      html += `<p style="margin:0 0 14px 0;font-size:0.85rem;color:var(--ink-secondary);padding:8px 12px;background:var(--surface-subtle);border-radius:8px;border-left:3px solid var(--primary);">
+        Pay to <strong id="parent-upi-id-text">${escapeHTML(upi.upiId)}</strong> only. After paying, submit the UTR / transaction ID below.
+      </p>`;
+
+      if (totalDue <= 0) {
+        html += `<div style="font-size:0.88rem;color:var(--muted);">No pending balance to pay right now.</div>`;
+      } else {
+        const initUri = buildUpiUri(upi, defPayAmt);
+        html += `
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px;align-items:start;">
+            <div style="padding:14px;background:var(--surface-subtle);border-radius:10px;text-align:center;">
+              <canvas id="upi-qr-canvas" style="border-radius:8px;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,0.08);"></canvas>
+              <div style="margin-top:10px;">
+                <label class="form-label" style="font-size:0.8rem;display:block;margin-bottom:4px;">Pay Amount (₹) (max ₹${maxAllowed.toLocaleString('en-IN')})</label>
+                <input type="number" id="upi-pay-amount" class="form-input" value="${defPayAmt}" min="1" max="${maxAllowed}" step="1" style="text-align:center;font-weight:700;max-width:180px;margin:0 auto 10px auto;">
+              </div>
+              <a id="upi-deep-link" href="${escapeHTML(initUri)}" class="btn btn-primary btn-sm" style="display:inline-flex;align-items:center;gap:6px;text-decoration:none;">
+                <span class="material-icons-round" style="font-size:16px;">qr_code_2</span> Pay with UPI App
+              </a>
+            </div>
+            <form id="form-submit-payment-proof" style="display:flex;flex-direction:column;gap:10px;">
+              <div>
+                <label class="form-label" style="font-size:0.82rem;">Amount Paid (₹) *</label>
+                <input type="number" id="sub-amount" class="form-input" value="${defPayAmt}" min="1" max="${maxAllowed}" step="1" required>
+              </div>
+              <div>
+                <label class="form-label" style="font-size:0.82rem;">UTR / UPI Transaction ID * (12 digits)</label>
+                <input type="text" id="sub-utr" class="form-input" placeholder="e.g. 412345678901" minlength="6" maxlength="22" required style="text-transform:uppercase;">
+                <div id="sub-utr-warn" class="hidden" style="font-size:0.75rem;color:var(--amber);margin-top:3px;">UPI UTR numbers are usually 12 digits (6–22 alphanumeric accepted).</div>
+              </div>
+              <div>
+                <label class="form-label" style="font-size:0.82rem;">Payment Date *</label>
+                <input type="date" id="sub-paid-on" class="form-input" value="${todayIso}" max="${todayIso}" required>
+              </div>
+              <div>
+                <label class="form-label" style="font-size:0.82rem;">Screenshot / Receipt (JPG, PNG or PDF, max 1 MB)</label>
+                <input type="file" id="sub-proof-file" class="form-input" accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf">
+              </div>
+              <div id="sub-proof-alert" class="hidden" style="padding:8px 10px;border-radius:6px;font-size:0.82rem;"></div>
+              <button type="submit" id="btn-submit-payment-proof" class="btn btn-primary" style="display:inline-flex;align-items:center;justify-content:center;gap:6px;">
+                <span class="material-icons-round" style="font-size:16px;">upload_file</span> Submit Payment Proof
+              </button>
+            </form>
+          </div>
+        `;
+      }
+      html += `</div>`;
+    }
+
+    // Submission Status List
+    html += `<div class="card" id="parent-submissions-card" style="margin-bottom:20px;padding:18px;">`;
+    html += `<h3 style="margin:0 0 12px 0;font-size:1rem;">Submitted Payment Proofs (${submissions.length})</h3>`;
+    if (submissions.length === 0) {
+      html += `<div style="font-size:0.86rem;color:var(--muted);">No online payment proofs submitted yet.</div>`;
+    } else {
+      html += `<div style="overflow-x:auto;"><table class="data-table" style="width:100%;border-collapse:collapse;"><thead><tr><th>Paid On</th><th class="right">Amount</th><th>UTR / Ref</th><th>Status</th><th>Details / Receipt</th></tr></thead><tbody>`;
+      submissions.forEach(sub => {
+        let stBadge = '<span class="badge badge-warning">Pending verification</span>';
+        let details = 'Awaiting admin review';
+        if (sub.status === 'approved') {
+          stBadge = '<span class="badge badge-success">Approved</span>';
+          details = sub.receiptNo ? `Receipt: <strong>${escapeHTML(sub.receiptNo)}</strong>` : 'Verified & recorded';
+        } else if (sub.status === 'rejected') {
+          stBadge = '<span class="badge badge-danger">Rejected</span>';
+          details = escapeHTML(sub.rejectReason || 'Rejected by school admin');
+        }
+        html += `<tr>
+          <td>${escapeHTML(sub.paidOn || '—')}</td>
+          <td class="right"><strong>₹${Number(sub.amount || 0).toLocaleString('en-IN')}</strong></td>
+          <td><code>${escapeHTML(sub.utr || '—')}</code></td>
+          <td>${stBadge}</td>
+          <td style="font-size:0.82rem;">${details}</td>
+        </tr>`;
+      });
+      html += `</tbody></table></div>`;
+    }
+    html += `</div>`;
+
+    // Recent Payments (Last 20) + View Receipt
+    html += `<div class="card" id="parent-recent-payments-card" style="padding:18px;">`;
+    html += `<h3 style="margin:0 0 12px 0;font-size:1rem;">Recent Fee Payments (Last ${recentPayments.length})</h3>`;
+    if (recentPayments.length === 0) {
+      html += `<div style="font-size:0.86rem;color:var(--muted);">No fee payments recorded yet.</div>`;
+    } else {
+      html += `<div style="overflow-x:auto;"><table class="data-table" style="width:100%;border-collapse:collapse;"><thead><tr><th>Date</th><th>Receipt No</th><th class="right">Amount</th><th>Mode</th><th>Action</th></tr></thead><tbody>`;
+      recentPayments.forEach((p, idx) => {
+        const voidTag = p.isVoided ? ' <span class="badge badge-danger" style="font-size:10px;">VOIDED</span>' : '';
+        html += `<tr>
+          <td>${escapeHTML(p.date || '—')}</td>
+          <td><strong>${escapeHTML(p.receiptNo || '—')}</strong>${voidTag}</td>
+          <td class="right"><strong>₹${Number(p.amount || 0).toLocaleString('en-IN')}</strong></td>
+          <td>${escapeHTML(p.mode || 'Cash')}</td>
+          <td><button type="button" class="btn btn-secondary btn-xs parent-view-receipt-btn" data-pidx="${idx}">View Receipt</button></td>
+        </tr>`;
+      });
+      html += `</tbody></table></div>`;
+    }
+    html += `</div>`;
+
+    container.innerHTML = html;
+
+    // Bind QR + deep link + UTR warning + submit handler
+    if (upi.enabled && upi.upiId && totalDue > 0) {
+      const qrCanvas = document.getElementById('upi-qr-canvas');
+      const amtEl = document.getElementById('upi-pay-amount');
+      const deepLinkEl = document.getElementById('upi-deep-link');
+      const subAmtEl = document.getElementById('sub-amount');
+      const subUtrEl = document.getElementById('sub-utr');
+      const subUtrWarn = document.getElementById('sub-utr-warn');
+      const formEl = document.getElementById('form-submit-payment-proof');
+
+      const syncAmount = (val) => {
+        const num = Number(val) || 0;
+        const uri = buildUpiUri(upi, num > 0 ? num : totalDue);
+        if (deepLinkEl) deepLinkEl.href = uri;
+        renderUpiQrCanvas(qrCanvas, uri);
+      };
+      syncAmount(totalDue);
+
+      if (amtEl) {
+        amtEl.addEventListener('input', () => {
+          if (subAmtEl) subAmtEl.value = amtEl.value;
+          syncAmount(amtEl.value);
+        });
+      }
+      if (subUtrEl && subUtrWarn) {
+        subUtrEl.addEventListener('input', () => {
+          const val = String(subUtrEl.value || '').trim();
+          if (val.length > 0 && !/^\d{12}$/.test(val)) {
+            subUtrWarn.classList.remove('hidden');
+          } else {
+            subUtrWarn.classList.add('hidden');
+          }
+        });
+      }
+
+      if (formEl) {
+        formEl.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const btn = document.getElementById('btn-submit-payment-proof');
+          const alertEl = document.getElementById('sub-proof-alert');
+          const showSubAlert = (msg, isOk) => {
+            if (!alertEl) return;
+            alertEl.textContent = msg;
+            alertEl.classList.remove('hidden');
+            alertEl.style.background = isOk ? 'rgba(16,185,129,0.12)' : 'rgba(239,68,68,0.12)';
+            alertEl.style.color = isOk ? 'var(--green)' : 'var(--red)';
+          };
+          if (alertEl) alertEl.classList.add('hidden');
+
+          const amt = Number(subAmtEl ? subAmtEl.value : 0);
+          const utr = String(subUtrEl ? subUtrEl.value : '').trim().toUpperCase();
+          const paidOn = document.getElementById('sub-paid-on')?.value || '';
+          const fileInput = document.getElementById('sub-proof-file');
+          const file = fileInput && fileInput.files && fileInput.files[0];
+
+          if (btn) btn.disabled = true;
+          try {
+            let proof = null;
+            if (file) {
+              proof = await preparePaymentProofFile(file);
+            }
+            await callParentApi('submit-payment', { amount: amt, utr, paidOn, proof });
+            showSubAlert('Payment proof submitted for verification!', true);
+            await loadFeesView();
+          } catch (subErr) {
+            showSubAlert(subErr.message || 'Submission failed.', false);
+          } finally {
+            if (btn) btn.disabled = false;
+          }
+        });
+      }
+    }
+
+    // Bind "View Receipt" buttons
+    container.querySelectorAll('.parent-view-receipt-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.getAttribute('data-pidx'), 10);
+        const pay = recentPayments[idx];
+        if (!pay || !elements.modalReceiptOverlay || !elements.modalReceiptBody) return;
+        elements.modalReceiptBody.innerHTML = pay.receiptHTML || '<p>Receipt unavailable.</p>';
+        elements.modalReceiptOverlay.classList.remove('hidden');
+      });
+    });
+  } catch (err) {
+    container.innerHTML = `
+      <div class="state-container">
+        <span class="material-icons-round" style="color:var(--red);">error_outline</span>
+        <h4>Failed to Load Fees</h4>
+        <p>${escapeHTML(err.message)}</p>
+      </div>
+    `;
+  }
+}
+
 // --- Event Listeners Setup ---
 function setupListeners() {
   elements.btnThemeToggle.addEventListener('click', toggleTheme);
@@ -1443,6 +1869,36 @@ function setupListeners() {
       elements.modalNoticeOverlay.classList.add('hidden');
     }
   });
+
+  // Receipt modal close/print handlers
+  if (elements.btnCloseReceiptModal) {
+    elements.btnCloseReceiptModal.addEventListener('click', () => {
+      elements.modalReceiptOverlay.classList.add('hidden');
+    });
+  }
+  if (elements.btnCloseReceiptModal2) {
+    elements.btnCloseReceiptModal2.addEventListener('click', () => {
+      elements.modalReceiptOverlay.classList.add('hidden');
+    });
+  }
+  if (elements.modalReceiptOverlay) {
+    elements.modalReceiptOverlay.addEventListener('click', (e) => {
+      if (e.target === elements.modalReceiptOverlay) {
+        elements.modalReceiptOverlay.classList.add('hidden');
+      }
+    });
+  }
+  if (elements.btnPrintReceiptModal) {
+    elements.btnPrintReceiptModal.addEventListener('click', () => {
+      const content = elements.modalReceiptBody ? elements.modalReceiptBody.innerHTML : '';
+      if (!content) return;
+      const w = window.open('', '_blank');
+      if (w) {
+        w.document.write(`<!DOCTYPE html><html><head><title>Fee Receipt</title></head><body style="margin:20px;background:#fff;">${content}<script>window.onload=function(){window.print();}<\/script></body></html>`);
+        w.document.close();
+      }
+    });
+  }
 
   // Auth State Listener
   onAuthStateChanged(auth, user => {

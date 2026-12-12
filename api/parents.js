@@ -18,6 +18,7 @@ const { handleAttendance } = require('./_lib/parents/attendance');
 const { handleTimetable } = require('./_lib/parents/timetable');
 const { handleNotices } = require('./_lib/parents/notices');
 const { handleExamsList, handleExamResult } = require('./_lib/parents/exams');
+const { handleFees, handleSubmitPayment, handleAdminProofUrl } = require('./_lib/parents/fees');
 
 function applyCors(req, res) {
   const allowed = [
@@ -497,20 +498,42 @@ module.exports = async function handler(req, res) {
       if (!schoolGroups.has(sId)) {
         const settings = sData.settings || {};
         const portalSettings = settings.parentPortal || {};
+        let configModules = null;
+        try {
+          const cfgSnap = await db.collection('tenant_data').doc(sId).collection('portal').doc('config').get();
+          if (cfgSnap.exists) {
+            configModules = (cfgSnap.data() && cfgSnap.data().modules) || null;
+          }
+        } catch (_) {}
+        const effFees = configModules && configModules.fees !== undefined
+          ? configModules.fees === true
+          : (portalSettings.fees !== undefined ? portalSettings.fees === true : portalSettings.allowFees === true);
+        const effFeePayment = configModules && configModules.feePayment !== undefined
+          ? configModules.feePayment === true
+          : (portalSettings.feePayment !== undefined ? portalSettings.feePayment === true : portalSettings.allowUpiPayment === true);
+        const effProfile = configModules && configModules.profile !== undefined ? configModules.profile !== false : portalSettings.allowProfile !== false;
+        const effAttendance = configModules && configModules.attendance !== undefined ? configModules.attendance !== false : portalSettings.allowAttendance !== false;
+        const effTimetable = configModules && configModules.timetable !== undefined ? configModules.timetable !== false : portalSettings.allowTimetable !== false;
+        const effExams = configModules && configModules.exams !== undefined ? configModules.exams === true : portalSettings.allowExams === true;
+        const effReportCards = configModules && configModules.reportCards !== undefined ? configModules.reportCards === true : portalSettings.allowReportCards === true;
+        const effNotices = configModules && configModules.notices !== undefined ? configModules.notices !== false : portalSettings.allowNotices !== false;
+        const hasUpi = Boolean(String(settings.upiId || (settings.schoolInfo && settings.schoolInfo.upiId) || '').trim());
+
         schoolGroups.set(sId, {
           schoolId: sId,
           schoolName: settings.schoolName || sData.school_name || sId,
           logoUrl: settings.logoStorageUrl || settings.logoUrl || '',
           theme: settings.theme || 'indigo',
+          hasUpiId: hasUpi,
           toggles: {
-            profile: portalSettings.allowProfile !== false,
-            attendance: portalSettings.allowAttendance !== false,
-            timetable: portalSettings.allowTimetable !== false,
-            exams: portalSettings.allowExams === true,
-            reportCards: portalSettings.allowReportCards === true,
-            notices: portalSettings.allowNotices !== false,
-            fees: portalSettings.allowFees !== false,
-            feePayment: portalSettings.allowUpiPayment !== false
+            profile: effProfile,
+            attendance: effAttendance,
+            timetable: effTimetable,
+            exams: effExams,
+            reportCards: effReportCards,
+            notices: effNotices,
+            fees: effFees,
+            feePayment: effFeePayment
           },
           students: []
         });
@@ -627,5 +650,20 @@ module.exports = async function handler(req, res) {
     return handleExamResult(req, res);
   }
 
-  return res.status(400).json({ error: 'Invalid action. Supported actions: send-otp, verify-otp, context, profile, attendance, timetable, notices, exams, exam-result.' });
+  // ──────────────────────────────────────────────────────────────────────────
+  // PHASE B3 ACTIONS: PARENT FEES & UPI PAYMENT PROOF + ADMIN PROOF PREVIEW
+  // ──────────────────────────────────────────────────────────────────────────
+  if (action === 'fees') {
+    return handleFees(req, res);
+  }
+
+  if (action === 'submit-payment') {
+    return handleSubmitPayment(req, res);
+  }
+
+  if (action === 'admin-proof-url') {
+    return handleAdminProofUrl(req, res);
+  }
+
+  return res.status(400).json({ error: 'Invalid action. Supported actions: send-otp, verify-otp, context, profile, attendance, timetable, notices, exams, exam-result, fees, submit-payment, admin-proof-url.' });
 };

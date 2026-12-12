@@ -85,10 +85,11 @@ function startServer() {
         assert.ok(!html.includes('marketing-tracking.js'), `${nonMarketing} must NOT load marketing-tracking.js`);
         assert.ok(!html.includes('fbevents.js'), `${nonMarketing} must NOT contain Meta Pixel`);
       }
+      const curVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'version.json'), 'utf8')).version;
       const marketingPages = ['landing.html', 'services.html', 'register.html', 'about.html', 'case-study.html', 'privacy.html', 'terms.html', '404.html'];
       for (const mp of marketingPages) {
         const html = fs.readFileSync(path.join(ROOT, mp), 'utf8');
-        assert.ok(html.includes('js/marketing-tracking.js?v=v100'), `${mp} must load js/marketing-tracking.js?v=v100`);
+        assert.ok(html.includes(`js/marketing-tracking.js?v=${curVer}`), `${mp} must load js/marketing-tracking.js?v=${curVer}`);
         assert.ok(!html.includes('googletagmanager.com/gtag/js'), `${mp} must NOT have separate inline gtag snippet`);
       }
     });

@@ -775,6 +775,8 @@ service cloud.firestore {
                       && subcollection != 'trash'
                       && subcollection != 'migration_reports'
                       && subcollection != 'usage_daily'
+                      && subcollection != 'payment_submissions'
+                      && subcollection != 'parent_payment_ratelimits'
                       && !subcollection.matches('accounts_.*')
                       && !subcollection.matches('payroll_.*')
                       && (canAccessSchool(schoolId) || isSuperAdmin());
@@ -800,6 +802,8 @@ service cloud.firestore {
                       && subcollection != 'trash'
                       && subcollection != 'migration_reports'
                       && subcollection != 'usage_daily'
+                      && subcollection != 'payment_submissions'
+                      && subcollection != 'parent_payment_ratelimits'
                       && !subcollection.matches('accounts_.*')
                       && !subcollection.matches('payroll_.*')
                       && (isSchoolAdmin(schoolId) || isSuperAdmin());
@@ -882,6 +886,29 @@ service cloud.firestore {
 
     // ── Client Log Rate Limit Counters — Admin SDK ONLY ───────────────────────
     match /client_log_rate_limits/{docId} {
+      allow read, write: if false;
+    }
+
+    // ── Parent UPI Payment Submissions — Server API create, Admin read/review ONLY ──
+    function validPaymentSubmissionReviewUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+               'status', 'txnId', 'receiptNo', 'reviewedBy', 'reviewedAt', 'rejectReason'
+             ])
+          && resource.data.status == 'pending'
+          && request.resource.data.status in ['approved', 'rejected']
+          && request.resource.data.studentId == resource.data.studentId
+          && request.resource.data.amount == resource.data.amount
+          && request.resource.data.utr == resource.data.utr;
+    }
+
+    match /tenant_data/{schoolId}/payment_submissions/{subId} {
+      allow read: if isSchoolAdmin(schoolId) || isSuperAdmin();
+      allow update: if isSchoolAdmin(schoolId) && validPaymentSubmissionReviewUpdate();
+      allow create, delete: if false;
+    }
+
+    // ── Parent Payment Submission Rate Limits — Admin SDK ONLY ──────────────
+    match /tenant_data/{schoolId}/parent_payment_ratelimits/{docId} {
       allow read, write: if false;
     }
 

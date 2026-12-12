@@ -151,6 +151,7 @@ function setupTestEnvironment() {
       }
     },
     navigator: { userAgent: 'NodeTestRunner' },
+    PitthuFeeLedger: require('../js/fee-ledger-core.js'),
     URL: URL,
     URLSearchParams: URLSearchParams,
     console: console,

@@ -413,17 +413,19 @@ async function seedEmulatorData() {
   console.log('\n=== 2. Playwright Stale Guard, Fail-Closed, Listen Fallback, Verify Timeout & SA UI ===');
   const browser = await chromium.launch({ headless: true });
 
+  const expectedVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'version.json'), 'utf8')).version;
+
   try {
-    await test('2.1: Stale-client guard detects v96 != v100, preserves non-Pitthu caches, reloads once with no spurious SW banner', async () => {
+    await test(`2.1: Stale-client guard detects v96 != ${expectedVer}, preserves non-Pitthu caches, reloads once with no spurious SW banner`, async () => {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const page = await ctx.newPage();
 
-      // Inject old APP_VERSION only on the very first load (when sessionStorage sw_reloaded_v100 is empty)
-      await page.addInitScript(() => {
-        if (!sessionStorage.getItem('sw_reloaded_v100')) {
+      // Inject old APP_VERSION only on the very first load (when sessionStorage sw_reloaded_<ver> is empty)
+      await page.addInitScript((ver) => {
+        if (!sessionStorage.getItem('sw_reloaded_' + ver)) {
           window.APP_VERSION = 'v96';
         }
-      });
+      }, expectedVer);
 
       let versionHits = 0;
       await page.route('**/version.json*', async (route) => {
@@ -431,7 +433,7 @@ async function seedEmulatorData() {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify({ version: 'v100', buildTime: '2026-12-08T17:50:00.000Z' })
+          body: JSON.stringify({ version: expectedVer, buildTime: '2026-12-08T17:50:00.000Z' })
         });
       });
 
@@ -443,13 +445,13 @@ async function seedEmulatorData() {
       });
 
       await page.goto(`http://localhost:${TEST_PORT}/version.json`, { waitUntil: 'domcontentloaded' });
-      await page.evaluate(async () => {
+      await page.evaluate(async (ver) => {
         const c1 = await caches.open('erp-cache-v40');
         await c1.put('/fake-old.js', new Response('old'));
         const c2 = await caches.open('unrelated-analytics-v1');
         await c2.put('/other.json', new Response('keep'));
-        sessionStorage.removeItem('sw_reloaded_v100');
-      });
+        sessionStorage.removeItem('sw_reloaded_' + ver);
+      }, expectedVer);
 
       let navigationCount = 0;
       page.on('framenavigated', (frame) => {
@@ -461,28 +463,28 @@ async function seedEmulatorData() {
         timeout: 30000
       });
 
-      // Wait until the single reload finishes and settles onto v100
-      await page.waitForFunction(() => (
-        sessionStorage.getItem('sw_reloaded_v100') === 'true' &&
-        window.APP_VERSION === 'v100' &&
+      // Wait until the single reload finishes and settles onto expectedVer
+      await page.waitForFunction((ver) => (
+        sessionStorage.getItem('sw_reloaded_' + ver) === 'true' &&
+        window.APP_VERSION === ver &&
         document.readyState === 'complete'
-      ), null, { timeout: 20000 });
+      ), expectedVer, { timeout: 20000 });
       await page.waitForTimeout(1000);
 
-      const state = await page.evaluate(async () => {
+      const state = await page.evaluate(async (ver) => {
         const cacheNames = await caches.keys();
         return {
-          reloadedFlag: sessionStorage.getItem('sw_reloaded_v100'),
+          reloadedFlag: sessionStorage.getItem('sw_reloaded_' + ver),
           cacheNames,
           appVersion: window.APP_VERSION,
           hasRefreshBanner: !!document.getElementById('sw-refresh-banner')
         };
-      });
+      }, expectedVer);
 
       assert.strictEqual(state.reloadedFlag, 'true', 'Loop-guard sessionStorage key must be set');
       assert.ok(!state.cacheNames.includes('erp-cache-v40'), 'Stale Pitthu cache erp-cache-v40 must be deleted');
       assert.ok(state.cacheNames.includes('unrelated-analytics-v1'), 'Non-Pitthu cache must be preserved');
-      assert.strictEqual(state.appVersion, 'v100', 'After reload, latest v100 must be active');
+      assert.strictEqual(state.appVersion, expectedVer, `After reload, latest ${expectedVer} must be active`);
       assert.strictEqual(state.hasRefreshBanner, false, 'First SW claim must NOT show spurious refresh banner');
       assert.ok(navigationCount <= 3, `Expected single reload without infinite loop (navigations=${navigationCount})`);
       assert.ok(beaconPayloads.some(p => p.stage === 'stale_client'), 'Expected stale_client beacon');

@@ -100,8 +100,8 @@ async function runBackfill({ apply = false, targetSchoolId = null } = {}) {
         exams: pp.exams !== undefined ? pp.exams : (pp.allowExams !== undefined ? pp.allowExams : false),
         reportCards: pp.reportCards !== undefined ? pp.reportCards : (pp.allowReportCards !== undefined ? pp.allowReportCards : false),
         notices: pp.notices !== undefined ? pp.notices : (pp.allowNotices !== undefined ? pp.allowNotices : true),
-        fees: pp.fees !== undefined ? pp.fees : (pp.allowFees !== undefined ? pp.allowFees : true),
-        feePayment: pp.feePayment !== undefined ? pp.feePayment : (pp.allowUpiPayment !== undefined ? pp.allowUpiPayment : true)
+        fees: pp.fees !== undefined ? pp.fees === true : (pp.allowFees !== undefined ? pp.allowFees === true : false),
+        feePayment: pp.feePayment !== undefined ? pp.feePayment === true : (pp.allowUpiPayment !== undefined ? pp.allowUpiPayment === true : false)
       },
       schoolName: schoolName,
       logoUrl: logoUrl,

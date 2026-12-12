@@ -47,10 +47,14 @@ function getFirebaseAdmin() {
     if (credential) {
       admin.initializeApp({
         credential,
-        projectId: projectId || 'ctrl-shift-solutions'
+        projectId: projectId || 'ctrl-shift-solutions',
+        storageBucket: process.env.FIREBASE_STORAGE_BUCKET || 'ctrl-shift-solutions.firebasestorage.app'
       });
     } else {
-      admin.initializeApp();
+      admin.initializeApp({
+        projectId: process.env.GCLOUD_PROJECT || 'ctrl-shift-solutions',
+        storageBucket: process.env.FIREBASE_STORAGE_BUCKET || 'ctrl-shift-solutions.firebasestorage.app'
+      });
     }
   }
   return admin;
