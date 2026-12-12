@@ -1178,7 +1178,9 @@
 
     if (!container) return;
 
-    var charges = settings.extraCharges || [];
+    var charges = (typeof SchoolApp.getExtraCharges === 'function')
+      ? SchoolApp.getExtraCharges(settings)
+      : (Array.isArray(settings.extraCharges) ? settings.extraCharges : []);
     var html = '';
 
     charges.forEach(function(item) {
@@ -1228,7 +1230,10 @@
           return;
         }
         var id = this.getAttribute('data-id');
-        settings.extraCharges = (settings.extraCharges || []).filter(function(x) { return x.id !== id; });
+        var curCharges = (typeof SchoolApp.getExtraCharges === 'function')
+          ? SchoolApp.getExtraCharges(settings)
+          : (Array.isArray(settings.extraCharges) ? settings.extraCharges : []);
+        settings.extraCharges = curCharges.filter(function(x) { return x && x.id !== id; });
         renderFeesCharges();
         SchoolApp.showToast("Charge removed from list. Click 'Save Extra Charges' to persist.", "info");
       });
@@ -5175,7 +5180,11 @@
         }
 
         var settings = SchoolApp.store.settings || {};
-        if (!settings.extraCharges) settings.extraCharges = [];
+        if (!Array.isArray(settings.extraCharges)) {
+          settings.extraCharges = (typeof SchoolApp.getExtraCharges === 'function')
+            ? SchoolApp.getExtraCharges(settings)
+            : [];
+        }
 
         var today = new Date();
         var curY = today.getFullYear();

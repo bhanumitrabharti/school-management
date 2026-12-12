@@ -67,6 +67,19 @@ window.saAuth = auth;
         return startYear + '-' + (startYear + 1);
     }
 
+    function normalizeExtraCharges(raw) {
+        if (window.SchoolApp && typeof window.SchoolApp.getExtraCharges === 'function') {
+            return window.SchoolApp.getExtraCharges({ extraCharges: raw });
+        }
+        if (Array.isArray(raw)) return raw;
+        if (raw && typeof raw === 'object') {
+            return Object.keys(raw).map(function(k) { return raw[k]; }).filter(function(v) {
+                return v && typeof v === 'object' && !Array.isArray(v) && (v.id !== undefined || v.amount !== undefined);
+            });
+        }
+        return [];
+    }
+
     var currentEditingTenantData = null;
 
     // ─── Constants ──────────────────────────────────────
@@ -4428,7 +4441,7 @@ window.saAuth = auth;
                             formClasses.forEach(function(c) { formSections[c] = sharedSections.slice(); });
                         }
                         formFeeStructure = s.feeStructure || {};
-                        formExtraCharges = s.extraCharges || [];
+                        formExtraCharges = normalizeExtraCharges(s.extraCharges);
                         
                         // Collect fee head keys
                         var headsSet = new Set(["tuition", "transport", "exam"]);

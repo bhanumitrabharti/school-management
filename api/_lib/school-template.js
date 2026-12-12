@@ -88,7 +88,7 @@ function buildSchoolRecord(options = {}) {
       classes: options.classes || DEFAULT_CLASSES.slice(),
       sections: options.sections || DEFAULT_SECTIONS.slice(),
       feeStructure: options.feeStructure || {},
-      extraCharges: options.extraCharges || {},
+      extraCharges: Array.isArray(options.extraCharges) ? options.extraCharges : [],
       theme: 'dark',
       attendanceTime: options.attendanceTime || '09:00',
       academicYear: academicYear,

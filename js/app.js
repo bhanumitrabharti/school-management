@@ -141,7 +141,7 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v99.3';
+window.APP_VERSION = window.APP_VERSION || 'v99.4';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
@@ -813,7 +813,7 @@ window.SchoolApp = {
       var payload = {
         schoolId: String(sid).slice(0, 64),
         role: String(role).slice(0, 16),
-        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v99.3').slice(0, 24),
+        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v99.4').slice(0, 24),
         stage: String(stage || 'unknown').slice(0, 40),
         errorCode: String(errorCode || 'unknown').slice(0, 80),
         userAgentFamily: this.getUserAgentFamily()
@@ -2100,6 +2100,18 @@ window.SchoolApp = {
     }
     result += ' Only';
     return result;
+  },
+
+  getExtraCharges: function(settings) {
+    var s = settings || (this.store && this.store.settings) || {};
+    var raw = s.extraCharges;
+    if (Array.isArray(raw)) return raw;
+    if (raw && typeof raw === 'object') {
+      return Object.keys(raw).map(function(k) { return raw[k]; }).filter(function(v) {
+        return v && typeof v === 'object' && !Array.isArray(v) && (v.id !== undefined || v.amount !== undefined);
+      });
+    }
+    return [];
   },
 
   getReceiptNumber: function(txn, settings, schoolId) {
@@ -5279,7 +5291,7 @@ window.SchoolApp = {
     // =========================================================================
     // 2. EVALUATE FLEXIBLE EXTRA CHARGES (Part A)
     // =========================================================================
-    var extraCharges = settings.extraCharges || [];
+    var extraCharges = this.getExtraCharges(settings);
     var currentQuarterNum = Math.floor((evalMonth - 1) / 3) + 1;
     var currentQuarterPeriod = evalYear + '-Q' + currentQuarterNum;
 
@@ -5804,9 +5816,12 @@ window.SchoolApp = {
 
       // Update extra charges state
       if (evalResult.updatedExtraChargesState && evalResult.updatedExtraChargesState.length > 0) {
-        var extraCharges = this.store.settings.extraCharges || [];
+        var extraCharges = this.getExtraCharges(this.store.settings);
+        if (!Array.isArray(this.store.settings.extraCharges)) {
+          this.store.settings.extraCharges = extraCharges;
+        }
         evalResult.updatedExtraChargesState.forEach(function(up) {
-          var found = extraCharges.find(function(ec) { return ec.id === up.id; });
+          var found = extraCharges.find(function(ec) { return ec && ec.id === up.id; });
           if (found) found.lastBilledPeriod = up.lastBilledPeriod;
         });
       }

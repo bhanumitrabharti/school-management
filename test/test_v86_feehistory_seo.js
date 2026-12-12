@@ -827,15 +827,15 @@ async function runAllTests() {
     assert.strictEqual(parentsHtml.includes('<link rel="canonical" href="https://ctrlshifts.in'), false, 'parents.html has no canonical to marketing');
   });
 
-  await recordTest('SEO-16', 'Version bump to v99.3 across all required files', async () => {
+  await recordTest('SEO-16', 'Version bump to v99.4 across all required files', async () => {
     const versionJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'version.json'), 'utf8'));
-    assert.strictEqual(versionJson.version, 'v99.3', 'version.json must specify v99.3');
+    assert.strictEqual(versionJson.version, 'v99.4', 'version.json must specify v99.4');
 
     const swJs = fs.readFileSync(path.join(ROOT_DIR, 'sw.js'), 'utf8');
-    assert.ok(swJs.includes("const BUILD_VERSION = 'v99.3';"), 'sw.js must specify v99.3');
+    assert.ok(swJs.includes("const BUILD_VERSION = 'v99.4';"), 'sw.js must specify v99.4');
 
     const appJs = fs.readFileSync(path.join(ROOT_DIR, 'js/app.js'), 'utf8');
-    assert.ok(appJs.includes("window.APP_VERSION = window.APP_VERSION || 'v99.3';"), 'js/app.js must specify v99.3');
+    assert.ok(appJs.includes("window.APP_VERSION = window.APP_VERSION || 'v99.4';"), 'js/app.js must specify v99.4');
   });
 
   // ========================================================

@@ -88,7 +88,7 @@ function startServer() {
       const marketingPages = ['landing.html', 'services.html', 'register.html', 'about.html', 'case-study.html', 'privacy.html', 'terms.html', '404.html'];
       for (const mp of marketingPages) {
         const html = fs.readFileSync(path.join(ROOT, mp), 'utf8');
-        assert.ok(html.includes('js/marketing-tracking.js?v=v99.3'), `${mp} must load js/marketing-tracking.js?v=v99.3`);
+        assert.ok(html.includes('js/marketing-tracking.js?v=v99.4'), `${mp} must load js/marketing-tracking.js?v=v99.4`);
         assert.ok(!html.includes('googletagmanager.com/gtag/js'), `${mp} must NOT have separate inline gtag snippet`);
       }
     });
