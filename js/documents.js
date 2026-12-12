@@ -1486,14 +1486,27 @@
       var html = '';
       if (certType === 'bonafide' || certType === 'character') {
         var propName = certType === 'character' ? 'characterCertNo' : 'bonafideCertNo';
-        if (!selectedStudent[propName] && window.SchoolApp && typeof window.SchoolApp.generateCertificateNumber === 'function') {
-          try {
-            var dateInputEl = document.getElementById('cert-' + certType + '-date');
-            var certDate = (dateInputEl && dateInputEl.value) || undefined;
-            var assignedNo = await window.SchoolApp.generateCertificateNumber(certType, selectedStudent, certDate);
+        if (!selectedStudent[propName]) {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            if (window.SchoolApp && typeof window.SchoolApp.showToast === 'function') {
+              window.SchoolApp.showToast('No internet — certificate serial number needs a connection. Nothing was saved. Please retry when online.', 'error');
+            }
+            return;
+          }
+          if (window.SchoolApp && typeof window.SchoolApp.generateCertificateNumber === 'function') {
+            var assignedNo = null;
+            try {
+              var dateInputEl = document.getElementById('cert-' + certType + '-date');
+              var certDate = (dateInputEl && dateInputEl.value) || undefined;
+              assignedNo = await window.SchoolApp.generateCertificateNumber(certType, selectedStudent, certDate);
+            } catch (e) {
+              console.warn('[Documents] Failed to generate certificate serial:', e);
+              assignedNo = null;
+            }
+            if (!assignedNo) {
+              return;
+            }
             selectedStudent[propName] = assignedNo;
-          } catch (e) {
-            console.warn('[Documents] Failed to generate certificate serial:', e);
           }
         }
         if (certType === 'bonafide') {

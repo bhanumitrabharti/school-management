@@ -3846,6 +3846,12 @@
           var student = s;
           var success = false;
           try {
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+              SchoolApp._lastFeeSaveBlockedReason = 'offline';
+              SchoolApp.showToast('No internet — fee payment needs a connection. Nothing was saved. Please retry when online.', 'error');
+              return;
+            }
+            SchoolApp._lastFeeSaveBlockedReason = null;
             if (!SchoolApp.store.fees) SchoolApp.store.fees = [];
 
             var newTxn = {
@@ -3881,16 +3887,9 @@
               note: (newTxn.remarks || 'Fee payment recorded') + (discountAmt > 0 ? (' (₹' + discountAmt + ' discount)') : '')
             };
 
-            var isOfflineFeeSave = (typeof navigator !== 'undefined' && navigator.onLine === false);
-            if (isOfflineFeeSave) {
-              resetSubmittingState();
-              SchoolApp.closeModal();
-              SchoolApp.showToast('You are offline — keep this tab open until it shows Saved.', 'warning');
-            }
-
             // Atomic reservation of receipt serial occurs inside saveFeeTransaction's Firestore transaction
             if (typeof SchoolApp.saveFeeTransaction === 'function') {
-              success = await SchoolApp.saveFeeTransaction(newTxn, isOfflineFeeSave, paymentLog);
+              success = await SchoolApp.saveFeeTransaction(newTxn, false, paymentLog);
             } else {
               SchoolApp.store.fees.push(newTxn);
               success = await SchoolApp.save(true);
@@ -3951,11 +3950,11 @@
 
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           resetSubmittingState();
-          SchoolApp.showConfirm('You are offline — keep this tab open until it shows Saved. Record fee payment offline now?', function() {
-            confirmZeroOrSave();
-          });
+          SchoolApp._lastFeeSaveBlockedReason = 'offline';
+          SchoolApp.showToast('No internet — fee payment needs a connection. Nothing was saved. Please retry when online.', 'error');
           return;
         }
+        SchoolApp._lastFeeSaveBlockedReason = null;
 
         confirmZeroOrSave();
       });

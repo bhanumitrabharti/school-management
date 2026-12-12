@@ -2048,6 +2048,15 @@
         return;
       }
 
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        SchoolApp.showToast('No internet — receipt serial number needs a connection. Nothing was saved. Please retry when online.', 'error');
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<span class="material-icons-round">save</span> Save Receipt';
+        }
+        return;
+      }
+
       var amountPaise = Math.round(amountRupees * 100);
       var fy = this.getFinancialYear(date);
       var receiptId = 'rcp_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
@@ -2753,6 +2762,15 @@
         return;
       }
 
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        SchoolApp.showToast('No internet — expense serial number needs a connection. Nothing was saved. Please retry when online.', 'error');
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<span class="material-icons-round">save</span> Save Expense';
+        }
+        return;
+      }
+
       var amountPaise = Math.round(amountRupees * 100);
       var fy = this.getFinancialYear(date);
       var expenseId = 'exp_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
@@ -3287,6 +3305,14 @@
       }
 
       var btn = document.getElementById('btn-save-transfer');
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        SchoolApp.showToast('No internet — transfer serial number needs a connection. Nothing was saved. Please retry when online.', 'error');
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<span class="material-icons-round">swap_horiz</span> Save Transfer';
+        }
+        return;
+      }
       if (btn) {
         btn.disabled = true;
         btn.innerHTML = '<span class="material-icons-round" style="animation:spin 1s linear infinite;">sync</span> Saving...';

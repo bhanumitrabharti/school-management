@@ -166,7 +166,7 @@ async function verifyAllModuleWrites(page, tag) {
 
 (async () => {
   console.log('================================================================');
-  console.log('   v99.2 TERMINATED FIRESTORE CLIENT HOTFIX SUITE');
+  console.log('   v99.3 TERMINATED FIRESTORE CLIENT HOTFIX SUITE');
   console.log('================================================================\n');
 
   await seedTenant();
@@ -179,13 +179,13 @@ async function verifyAllModuleWrites(page, tag) {
       const r1 = await fetch(`http://localhost:${TEST_PORT}/api/client-log`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.91' },
-        body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v99.2', stage: 'firestore_terminated', errorCode: 'failed-precondition' })
+        body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v99.3', stage: 'firestore_terminated', errorCode: 'failed-precondition' })
       });
       assert.strictEqual(r1.status, 200);
       const r2 = await fetch(`http://localhost:${TEST_PORT}/api/client-log`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.92' },
-        body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v99.2', stage: 'firestore_terminated', errorCode: 'recovery_failed' })
+        body: JSON.stringify({ schoolId: TENANT_ID, role: 'admin', appVersion: 'v99.3', stage: 'firestore_terminated', errorCode: 'recovery_failed' })
       });
       assert.strictEqual(r2.status, 200);
     });

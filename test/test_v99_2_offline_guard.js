@@ -110,7 +110,7 @@ async function loginAdminUI(page) {
 
 (async () => {
   console.log('================================================================');
-  console.log('   v99.2 OFFLINE-DURABILITY GUARD TEST SUITE');
+  console.log('   v99.3 OFFLINE-DURABILITY GUARD TEST SUITE');
   console.log('================================================================\n');
 
   await seedTenant();
@@ -234,7 +234,7 @@ async function loginAdminUI(page) {
       await ctx.close();
     });
 
-    await test('2.3: Fee payment screen shows offline warning before submit and syncs queued payment cleanly on reconnect', async () => {
+    await test('2.3: Fee payment screen blocks offline submit, preserves form, and succeeds via transaction on reconnect', async () => {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
       const page = await ctx.newPage();
       await page.goto(baseUrl, { waitUntil: 'load' });
@@ -246,33 +246,39 @@ async function loginAdminUI(page) {
       await page.waitForSelector('#collect-payment-save-btn', { timeout: 10000 });
       await page.fill('#pay-gross-amount', '500');
 
+      const yr = String(new Date().getFullYear());
+      const mo = String(new Date().getMonth() + 1).padStart(2, '0');
+      await db.collection('tenant_data').doc(TENANT_ID).collection('fees_years').doc(yr).collection('months').doc(mo).delete().catch(() => {});
+
       await ctx.setOffline(true);
       await page.evaluate(() => window.dispatchEvent(new Event('offline')));
       await page.click('#collect-payment-save-btn');
-      await page.waitForSelector('#confirm-dialog.active #confirm-message', { timeout: 5000 });
-      const confirmTxt = await page.locator('#confirm-message').innerText();
-      assert.ok(confirmTxt.includes('You are offline — keep this tab open until it shows Saved'), 'Fee prompt mismatch: ' + confirmTxt);
+      await page.waitForFunction(() => (
+        document.body.innerText.includes('No internet — fee payment needs a connection. Nothing was saved. Please retry when online.')
+      ), null, { timeout: 5000 });
 
-      await page.click('#confirm-ok');
-      // If student has 0 outstanding dues, fees.js shows a second advance-payment confirm dialog
+      const modalOpen = await page.locator('#collect-payment-save-btn').isVisible();
+      const amountVal = await page.locator('#pay-gross-amount').inputValue();
+      assert.strictEqual(modalOpen, true, 'Collect fee modal must stay open when blocked offline');
+      assert.strictEqual(amountVal, '500', 'Filled amount must remain preserved when blocked offline');
+
+      const offlineFeeDoc = await db.collection('tenant_data').doc(TENANT_ID).collection('fees_years').doc(yr).collection('months').doc(mo).get();
+      assert.strictEqual(offlineFeeDoc.exists, false, 'Zero fee writes must occur while offline');
+
+      await ctx.setOffline(false);
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await page.click('#collect-payment-save-btn');
+      // If student has 0 outstanding dues, fees.js shows an advance-payment confirm dialog
       await page.waitForTimeout(250);
       if (await page.locator('#confirm-dialog.active #confirm-ok').isVisible().catch(() => false)) {
         await page.click('#confirm-ok');
       }
-      await page.waitForFunction(() => window.SchoolApp.hasUnsyncedWrites() === true, null, { timeout: 8000 });
+      await page.waitForSelector('#collect-payment-save-btn', { state: 'detached', timeout: 10000 });
 
-      await ctx.setOffline(false);
-      await page.evaluate(() => window.dispatchEvent(new Event('online')));
-      await page.waitForFunction(() => (
-        window.SchoolApp.hasUnsyncedWrites() === false &&
-        document.getElementById('sync-status-text')?.textContent.trim() === 'Saved'
-      ), null, { timeout: 15000 });
-
-      const yr = String(new Date().getFullYear());
-      const mo = String(new Date().getMonth() + 1).padStart(2, '0');
       const feeDoc = await db.collection('tenant_data').doc(TENANT_ID).collection('fees_years').doc(yr).collection('months').doc(mo).get();
-      assert.strictEqual(feeDoc.exists, true, 'Queued offline fee payment doc must exist after reconnect');
-      assert.ok((feeDoc.data().transactions || []).some(t => Number(t.amount) === 500), 'Fee payment amount 500 must be saved after reconnect');
+      assert.strictEqual(feeDoc.exists, true, 'Fee payment doc must exist after online transactional retry');
+      const savedTxn = (feeDoc.data().transactions || []).find(t => Number(t.amount) === 500);
+      assert.ok(savedTxn && savedTxn.receiptNo, 'Fee payment must be saved via runTransaction with serial receiptNo: ' + JSON.stringify(savedTxn));
       await ctx.close();
     });
   } finally {

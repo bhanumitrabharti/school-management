@@ -141,7 +141,7 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v99.2';
+window.APP_VERSION = window.APP_VERSION || 'v99.3';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
@@ -813,7 +813,7 @@ window.SchoolApp = {
       var payload = {
         schoolId: String(sid).slice(0, 64),
         role: String(role).slice(0, 16),
-        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v99.2').slice(0, 24),
+        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v99.3').slice(0, 24),
         stage: String(stage || 'unknown').slice(0, 40),
         errorCode: String(errorCode || 'unknown').slice(0, 80),
         userAgentFamily: this.getUserAgentFamily()
@@ -2120,6 +2120,11 @@ window.SchoolApp = {
     var maxRetries = 3;
     var lastErr = null;
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      console.warn('[Fees] Offline — cannot generate atomic receipt number.');
+      return null;
+    }
+
     if (window.firestore && (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db) && typeof window.firestore.runTransaction === 'function') {
       var fs = window.firestore;
       var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
@@ -2170,6 +2175,13 @@ window.SchoolApp = {
     var maxRetries = 3;
     var lastErr = null;
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (typeof this.showToast === 'function') {
+        this.showToast('No internet — certificate serial number needs a connection. Nothing was saved. Please retry when online.', 'error');
+      }
+      return null;
+    }
+
     if (window.firestore && (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db) && typeof window.firestore.runTransaction === 'function') {
       var fs = window.firestore;
       var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
@@ -2209,24 +2221,25 @@ window.SchoolApp = {
           }
         }
       }
-      console.warn('[Documents] Failed to generate atomic certificate number after ' + maxRetries + ' attempts; falling back:', lastErr);
+      console.warn('[Documents] Failed to generate atomic certificate number after ' + maxRetries + ' attempts (refusing offline/local fallback):', lastErr);
+      var lastMsg = (lastErr && lastErr.message) ? String(lastErr.message) : '';
+      var lastCode = (lastErr && lastErr.code) ? String(lastErr.code) : '';
+      var isNetErr = (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        lastCode === 'unavailable' ||
+        /unavailable|offline|network|failed to get document because the client is offline/i.test(lastCode + ' ' + lastMsg);
+      if (typeof this.showToast === 'function') {
+        this.showToast(isNetErr
+          ? 'No internet — certificate serial number needs a connection. Nothing was saved. Please retry when online.'
+          : 'Could not reserve certificate serial number. Please retry.', 'error');
+      }
+      return null;
     }
 
-    var fallbackSeq = 1;
-    if (this.store && Array.isArray(this.store.students)) {
-      this.store.students.forEach(function(s) {
-        if (s && s[propName] && s[propName].startsWith(prefix + '/' + fy + '/')) {
-          var parts = s[propName].split('/');
-          var seq = parseInt(parts[2], 10);
-          if (!isNaN(seq) && seq >= fallbackSeq) fallbackSeq = seq + 1;
-        }
-      });
+    console.warn('[Documents] Firestore transaction API unavailable — refusing local fallback certificate serial.');
+    if (typeof this.showToast === 'function') {
+      this.showToast('No internet — certificate serial number needs a connection. Nothing was saved. Please retry when online.', 'error');
     }
-    var res = prefix + '/' + fy + '/' + String(fallbackSeq).padStart(6, '0');
-    if (student) {
-      student[propName] = res;
-    }
-    return res;
+    return null;
   },
 
   loadTeacherAttendanceMonth: async function(schoolId, month) {
@@ -3212,36 +3225,75 @@ window.SchoolApp = {
       console.error('[Fees] Save blocked: No active school context.');
       return false;
     }
+    var isPayment = (txn && txn.type === 'payment');
+    var isRestructuredSchool = this.isRestructured(currentSchoolId);
+    if ((isPayment || isRestructuredSchool) && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this._lastFeeSaveBlockedReason = 'offline';
+      console.warn('[Fees] Write blocked while offline: fee payments require an online Firestore transaction.');
+      this.showToast('No internet — fee payment needs a connection. Nothing was saved. Please retry when online.', 'error');
+      return false;
+    }
+
     var yr = String((txn && txn.date ? txn.date : new Date().toISOString()).slice(0, 4));
     var mo = String((txn && txn.date ? txn.date : new Date().toISOString()).slice(5, 7)) || 'unknown';
 
     if (!this.store.fees) this.store.fees = [];
-    var idx = this.store.fees.findIndex(function(f) { return f.id === txn.id; });
-    if (idx !== -1) {
-      this.store.fees[idx] = txn;
+    var prevStoreIdx = this.store.fees.findIndex(function(f) { return f.id === txn.id; });
+    var hadPrevStoreItem = prevStoreIdx !== -1;
+    var prevStoreItem = hadPrevStoreItem ? this.store.fees[prevStoreIdx] : null;
+    if (hadPrevStoreItem) {
+      this.store.fees[prevStoreIdx] = txn;
     } else {
       this.store.fees.push(txn);
     }
 
-    if (!this._feesYears[yr]) {
+    var hadYearArray = Boolean(this._feesYears[yr]);
+    var prevYearIdx = -1;
+    var hadPrevYearItem = false;
+    var prevYearItem = null;
+    if (!hadYearArray) {
       this._feesYears[yr] = this.store.fees.filter(function(f) { return f.date && String(f.date).startsWith(yr); });
     } else {
-      var yIdx = this._feesYears[yr].findIndex(function(f) { return f.id === txn.id; });
-      if (yIdx !== -1) {
-        this._feesYears[yr][yIdx] = txn;
+      prevYearIdx = this._feesYears[yr].findIndex(function(f) { return f.id === txn.id; });
+      hadPrevYearItem = prevYearIdx !== -1;
+      prevYearItem = hadPrevYearItem ? this._feesYears[yr][prevYearIdx] : null;
+      if (hadPrevYearItem) {
+        this._feesYears[yr][prevYearIdx] = txn;
       } else {
         this._feesYears[yr].push(txn);
       }
     }
 
+    var selfRefForRollback = this;
+    var rollbackMemoryStore = function() {
+      if (hadPrevStoreItem) {
+        selfRefForRollback.store.fees[prevStoreIdx] = prevStoreItem;
+      } else {
+        selfRefForRollback.store.fees = (selfRefForRollback.store.fees || []).filter(function(f) { return f && f.id !== txn.id; });
+      }
+      if (!hadYearArray) {
+        delete selfRefForRollback._feesYears[yr];
+      } else if (hadPrevYearItem) {
+        selfRefForRollback._feesYears[yr][prevYearIdx] = prevYearItem;
+      } else {
+        selfRefForRollback._feesYears[yr] = (selfRefForRollback._feesYears[yr] || []).filter(function(f) { return f && f.id !== txn.id; });
+      }
+    };
+
     // Single-write: If restructured, execute atomic transaction on month doc
-    if (this.isRestructured(currentSchoolId)) {
+    if (isRestructuredSchool) {
       if (!bypassLoader) this.showLoader('Recording fee transaction...');
       try {
         var fs = window.firestore;
         var db = (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db);
+        if ((typeof navigator !== 'undefined' && navigator.onLine === false) || !fs || !db || typeof fs.runTransaction !== 'function') {
+          rollbackMemoryStore();
+          this._lastFeeSaveBlockedReason = 'offline';
+          console.warn('[Fees] Refusing non-transactional fallback save for fee transaction.');
+          this.showToast('No internet — fee payment needs a connection. Nothing was saved. Please retry when online.', 'error');
+          return false;
+        }
         var docRef = fs.doc(db, 'tenant_data', currentSchoolId, 'fees_years', yr, 'months', mo);
-        var isPayment = (txn && txn.type === 'payment');
         var needsReceiptNo = isPayment && !txn.receiptNo;
         var counterRef = (needsReceiptNo && fs && db) ? fs.doc(db, 'tenant_data', currentSchoolId, 'counters', 'fee_receipts') : null;
         var isSubcoll = this.isFeeLogSubcollection(currentSchoolId);
@@ -3253,163 +3305,129 @@ window.SchoolApp = {
         var schoolCode = this.getSchoolCode((this.store && this.store.settings) || {}, currentSchoolId);
         var self = this;
 
-        if (fs && db && typeof fs.runTransaction === 'function' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-          var txnResult = await fs.runTransaction(db, async function(transaction) {
-            // Reads first
-            var monthSnap = await transaction.get(docRef);
-            var counterSnap = counterRef ? await transaction.get(counterRef) : null;
+        var txnResult = await fs.runTransaction(db, async function(transaction) {
+          // Reads first
+          var monthSnap = await transaction.get(docRef);
+          var counterSnap = counterRef ? await transaction.get(counterRef) : null;
 
-            var serverTxns = [];
-            if (monthSnap && (typeof monthSnap.exists === 'function' ? monthSnap.exists() : monthSnap.exists)) {
-              var data = (typeof monthSnap.data === 'function') ? monthSnap.data() : (monthSnap ? monthSnap.data : null);
-              if (data && Array.isArray(data.transactions)) {
-                serverTxns = data.transactions;
-              }
+          var serverTxns = [];
+          if (monthSnap && (typeof monthSnap.exists === 'function' ? monthSnap.exists() : monthSnap.exists)) {
+            var data = (typeof monthSnap.data === 'function') ? monthSnap.data() : (monthSnap ? monthSnap.data : null);
+            if (data && Array.isArray(data.transactions)) {
+              serverTxns = data.transactions;
             }
+          }
 
-            // A2 Idempotency check: if transaction with this id/idempotencyKey already exists, return it without writing
-            var existingTxn = serverTxns.find(function(f) {
-              return f.id === txn.id || (txn.idempotencyKey && f.idempotencyKey === txn.idempotencyKey);
-            });
-            if (existingTxn) {
-              console.warn('[Fees Idempotency] Payment ' + txn.id + ' already exists in month doc. Returning existing record without rewriting.');
-              return { alreadyExists: true, txn: existingTxn };
+          // A2 Idempotency check: if transaction with this id/idempotencyKey already exists, return it without writing
+          var existingTxn = serverTxns.find(function(f) {
+            return f.id === txn.id || (txn.idempotencyKey && f.idempotencyKey === txn.idempotencyKey);
+          });
+          if (existingTxn) {
+            console.warn('[Fees Idempotency] Payment ' + txn.id + ' already exists in month doc. Returning existing record without rewriting.');
+            return { alreadyExists: true, txn: existingTxn };
+          }
+
+          // A3 Atomic receipt serial reservation inside the transaction
+          if (needsReceiptNo && counterRef) {
+            var cur = 0;
+            var cExists = (typeof counterSnap.exists === 'function') ? counterSnap.exists() : !!(counterSnap && counterSnap.exists);
+            var cData = (typeof counterSnap.data === 'function') ? counterSnap.data() : (counterSnap ? counterSnap.data : null);
+            if (cExists && cData && cData[fy] !== undefined) {
+              cur = parseInt(cData[fy], 10) || 0;
             }
-
-            // A3 Atomic receipt serial reservation inside the transaction
-            if (needsReceiptNo && counterRef) {
-              var cur = 0;
-              var cExists = (typeof counterSnap.exists === 'function') ? counterSnap.exists() : !!(counterSnap && counterSnap.exists);
-              var cData = (typeof counterSnap.data === 'function') ? counterSnap.data() : (counterSnap ? counterSnap.data : null);
-              if (cExists && cData && cData[fy] !== undefined) {
-                cur = parseInt(cData[fy], 10) || 0;
-              }
-              var nextSeq = cur + 1;
-              var padded = String(nextSeq).padStart(6, '0');
-              txn.receiptNo = schoolCode + '/' + fy + '/' + padded;
-              if (logEntry) {
-                logEntry.receiptNo = txn.receiptNo;
-              }
-              transaction.set(counterRef, { [fy]: nextSeq }, { merge: true });
-            } else if (logEntry && txn.receiptNo) {
+            var nextSeq = cur + 1;
+            var padded = String(nextSeq).padStart(6, '0');
+            txn.receiptNo = schoolCode + '/' + fy + '/' + padded;
+            if (logEntry) {
               logEntry.receiptNo = txn.receiptNo;
             }
-
-            // A4 Two-tab / stale-array safety: append to fresh server copy inside transaction
-            var updatedTxns = serverTxns.slice();
-            updatedTxns.push(JSON.parse(JSON.stringify(txn)));
-            transaction.set(docRef, { transactions: updatedTxns });
-
-            return { alreadyExists: false, txn: txn };
-          });
-
-          var finalTxn = txnResult && txnResult.txn ? txnResult.txn : txn;
-          if (finalTxn.receiptNo) {
-            self.lastReceiptNo = finalTxn.receiptNo;
+            transaction.set(counterRef, { [fy]: nextSeq }, { merge: true });
+          } else if (logEntry && txn.receiptNo) {
+            logEntry.receiptNo = txn.receiptNo;
           }
 
-          // Sync local memory store
-          if (!self.store.fees) self.store.fees = [];
-          var fIdx = self.store.fees.findIndex(function(f) {
-            return f.id === finalTxn.id || (finalTxn.idempotencyKey && f.idempotencyKey === finalTxn.idempotencyKey);
-          });
-          if (fIdx !== -1) {
-            self.store.fees[fIdx] = finalTxn;
-          } else {
-            self.store.fees.push(finalTxn);
-          }
+          // A4 Two-tab / stale-array safety: append to fresh server copy inside transaction
+          var updatedTxns = serverTxns.slice();
+          updatedTxns.push(JSON.parse(JSON.stringify(txn)));
+          transaction.set(docRef, { transactions: updatedTxns });
 
-          if (!self._feesYears[yr]) {
-            self._feesYears[yr] = self.store.fees.filter(function(f) { return f.date && String(f.date).startsWith(yr); });
-          } else {
-            var yIdx = self._feesYears[yr].findIndex(function(f) {
-              return f.id === finalTxn.id || (finalTxn.idempotencyKey && f.idempotencyKey === finalTxn.idempotencyKey);
-            });
-            if (yIdx !== -1) {
-              self._feesYears[yr][yIdx] = finalTxn;
-            } else {
-              self._feesYears[yr].push(finalTxn);
-            }
-          }
-
-          // Sync in-memory feeActivityLog
-          if (logEntry && logEntry.id) {
-            if (!self.store.feeActivityLog) self.store.feeActivityLog = [];
-            var lIdx = self.store.feeActivityLog.findIndex(function(l) { return l.id === logEntry.id; });
-            if (lIdx !== -1) {
-              self.store.feeActivityLog[lIdx] = logEntry;
-            } else {
-              self.store.feeActivityLog.unshift(logEntry);
-            }
-          }
-
-          // Best-effort fee_activity_logs write outside the financial transaction
-          if (logDocRef && logEntry) {
-            try {
-              if (finalTxn && finalTxn.receiptNo && !logEntry.receiptNo) {
-                logEntry.receiptNo = finalTxn.receiptNo;
-              }
-              await fs.setDoc(logDocRef, JSON.parse(JSON.stringify(logEntry)));
-            } catch (logErr) {
-              console.warn('[Fees] Best-effort fee_activity_logs write failed (transaction already committed):', logErr);
-            }
-          } else if (self.store.feeActivityLog && !isSubcoll) {
-            try {
-              await self.save(true);
-            } catch (logErr) {
-              console.warn('[Fees] Best-effort root feeActivityLog save failed (transaction already committed):', logErr);
-            }
-          }
-
-          console.log('[Fees] Successfully saved transaction (id: ' + finalTxn.id + ', receiptNo: ' + (finalTxn.receiptNo || 'none') + ') to fees_years/' + yr + '/months/' + mo);
-          return true;
-        }
-
-        // Fallback if runTransaction not available (e.g. offline emulation)
-        var ymPrefix = yr + '-' + mo;
-        var monthTxns = (this._feesYears[yr] || []).filter(function(f) {
-          return f.date && String(f.date).startsWith(ymPrefix);
+          return { alreadyExists: false, txn: txn };
         });
 
-        var saveFn = () => {
-          var freshFeeDocRef = window.firestore.doc((self && typeof self.getDb === "function" ? self.getDb() : (window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db)), 'tenant_data', currentSchoolId, 'fees_years', yr, 'months', mo);
-          return window.firestore.setDoc(freshFeeDocRef, { transactions: JSON.parse(JSON.stringify(monthTxns)) });
-        };
-        var success = await this.saveWithRetry(saveFn);
-        if (success) {
-          console.log('[Fees] Successfully saved transaction to fees_years/' + yr + '/months/' + mo);
-          if (logEntry && logEntry.id) {
-            if (!this.store.feeActivityLog) this.store.feeActivityLog = [];
-            var lIdx = this.store.feeActivityLog.findIndex(function(l) { return l.id === logEntry.id; });
-            if (lIdx !== -1) {
-              this.store.feeActivityLog[lIdx] = logEntry;
-            } else {
-              this.store.feeActivityLog.unshift(logEntry);
-            }
-          }
-          if (isSubcoll && logEntry && logEntry.id) {
-            try {
-              if (txn && txn.receiptNo && !logEntry.receiptNo) {
-                logEntry.receiptNo = txn.receiptNo;
-              }
-              var fallbackLogRef = window.firestore.doc((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', currentSchoolId, 'fee_activity_logs', logEntry.id);
-              await window.firestore.setDoc(fallbackLogRef, JSON.parse(JSON.stringify(logEntry)));
-            } catch (logErr) {
-              console.warn('[Fees] Best-effort fallback fee_activity_logs write failed (transaction already committed):', logErr);
-            }
-          } else if (!isSubcoll && this.store.feeActivityLog) {
-            try {
-              await this.save(true);
-            } catch (logErr) {
-              console.warn('[Fees] Best-effort fallback root feeActivityLog save failed:', logErr);
-            }
-          }
-          return true;
+        var finalTxn = txnResult && txnResult.txn ? txnResult.txn : txn;
+        if (finalTxn.receiptNo) {
+          self.lastReceiptNo = finalTxn.receiptNo;
         }
-        return false;
+
+        // Sync local memory store
+        if (!self.store.fees) self.store.fees = [];
+        var fIdx = self.store.fees.findIndex(function(f) {
+          return f.id === finalTxn.id || (finalTxn.idempotencyKey && f.idempotencyKey === finalTxn.idempotencyKey);
+        });
+        if (fIdx !== -1) {
+          self.store.fees[fIdx] = finalTxn;
+        } else {
+          self.store.fees.push(finalTxn);
+        }
+
+        if (!self._feesYears[yr]) {
+          self._feesYears[yr] = self.store.fees.filter(function(f) { return f.date && String(f.date).startsWith(yr); });
+        } else {
+          var yIdx = self._feesYears[yr].findIndex(function(f) {
+            return f.id === finalTxn.id || (finalTxn.idempotencyKey && f.idempotencyKey === finalTxn.idempotencyKey);
+          });
+          if (yIdx !== -1) {
+            self._feesYears[yr][yIdx] = finalTxn;
+          } else {
+            self._feesYears[yr].push(finalTxn);
+          }
+        }
+
+        // Sync in-memory feeActivityLog
+        if (logEntry && logEntry.id) {
+          if (!self.store.feeActivityLog) self.store.feeActivityLog = [];
+          var lIdx = self.store.feeActivityLog.findIndex(function(l) { return l.id === logEntry.id; });
+          if (lIdx !== -1) {
+            self.store.feeActivityLog[lIdx] = logEntry;
+          } else {
+            self.store.feeActivityLog.unshift(logEntry);
+          }
+        }
+
+        // Best-effort fee_activity_logs write outside the financial transaction
+        if (logDocRef && logEntry) {
+          try {
+            if (finalTxn && finalTxn.receiptNo && !logEntry.receiptNo) {
+              logEntry.receiptNo = finalTxn.receiptNo;
+            }
+            await fs.setDoc(logDocRef, JSON.parse(JSON.stringify(logEntry)));
+          } catch (logErr) {
+            console.warn('[Fees] Best-effort fee_activity_logs write failed (transaction already committed):', logErr);
+          }
+        } else if (self.store.feeActivityLog && !isSubcoll) {
+          try {
+            await self.save(true);
+          } catch (logErr) {
+            console.warn('[Fees] Best-effort root feeActivityLog save failed (transaction already committed):', logErr);
+          }
+        }
+
+        console.log('[Fees] Successfully saved transaction (id: ' + finalTxn.id + ', receiptNo: ' + (finalTxn.receiptNo || 'none') + ') to fees_years/' + yr + '/months/' + mo);
+        return true;
       } catch (err) {
+        rollbackMemoryStore();
         console.error('[Fees] Save failed:', err);
-        this.showToast('Save failed: ' + (err.message || 'Check connection'), 'error');
+        var errCode = (err && err.code) ? String(err.code) : '';
+        var errMsg = (err && err.message) ? String(err.message) : '';
+        var isNetworkErr = (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+          errCode === 'unavailable' ||
+          /unavailable|offline|network|failed to get document because the client is offline/i.test(errCode + ' ' + errMsg);
+        if (isNetworkErr) {
+          this._lastFeeSaveBlockedReason = 'offline';
+          this.showToast('No internet — fee payment needs a connection. Nothing was saved. Please retry when online.', 'error');
+        } else {
+          this.showToast('Save failed: ' + (errMsg || 'Check connection'), 'error');
+        }
         return false;
       } finally {
         if (!bypassLoader) this.hideLoader();

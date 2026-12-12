@@ -1,7 +1,7 @@
 /**
  * js/parents.js
  * Pitthu Parent Portal — Lightweight Client Controller
- * Version: v99.2
+ * Version: v99.3
  *
  * Handles:
  *   - Turnstile verification
