@@ -3881,9 +3881,16 @@
               note: (newTxn.remarks || 'Fee payment recorded') + (discountAmt > 0 ? (' (₹' + discountAmt + ' discount)') : '')
             };
 
+            var isOfflineFeeSave = (typeof navigator !== 'undefined' && navigator.onLine === false);
+            if (isOfflineFeeSave) {
+              resetSubmittingState();
+              SchoolApp.closeModal();
+              SchoolApp.showToast('You are offline — keep this tab open until it shows Saved.', 'warning');
+            }
+
             // Atomic reservation of receipt serial occurs inside saveFeeTransaction's Firestore transaction
             if (typeof SchoolApp.saveFeeTransaction === 'function') {
-              success = await SchoolApp.saveFeeTransaction(newTxn, false, paymentLog);
+              success = await SchoolApp.saveFeeTransaction(newTxn, isOfflineFeeSave, paymentLog);
             } else {
               SchoolApp.store.fees.push(newTxn);
               success = await SchoolApp.save(true);
@@ -3923,23 +3930,34 @@
         };
 
         var ledger = getStudentLedger(studentId);
-        if (ledger.outstanding <= 0) {
-          resetSubmittingState();
-          var promptMsg = ledger.outstanding < 0
-            ? 'This student already has an advance balance of ₹' + Math.abs(ledger.outstanding).toLocaleString('en-IN') + '. Record an additional payment of ₹' + netAmt.toLocaleString('en-IN') + '?'
-            : 'This student has ₹0 outstanding dues. Are you sure you want to record an advance payment of ₹' + netAmt.toLocaleString('en-IN') + '?';
+        var confirmZeroOrSave = function() {
+          if (ledger.outstanding <= 0) {
+            resetSubmittingState();
+            var promptMsg = ledger.outstanding < 0
+              ? 'This student already has an advance balance of ₹' + Math.abs(ledger.outstanding).toLocaleString('en-IN') + '. Record an additional payment of ₹' + netAmt.toLocaleString('en-IN') + '?'
+              : 'This student has ₹0 outstanding dues. Are you sure you want to record an advance payment of ₹' + netAmt.toLocaleString('en-IN') + '?';
 
-          SchoolApp.showConfirm(promptMsg, function() {
-            saveBtn.disabled = true;
-            saveBtn.setAttribute('data-submitting', 'true');
-            saveBtn.innerHTML = '<span class="material-icons-round spin" style="font-size:16px; animation: spin 1s infinite linear; vertical-align: middle;">sync</span> Recording payment...';
-            SchoolApp.showLoader('Recording payment...');
-            doSave();
+            SchoolApp.showConfirm(promptMsg, function() {
+              saveBtn.disabled = true;
+              saveBtn.setAttribute('data-submitting', 'true');
+              saveBtn.innerHTML = '<span class="material-icons-round spin" style="font-size:16px; animation: spin 1s infinite linear; vertical-align: middle;">sync</span> Recording payment...';
+              SchoolApp.showLoader('Recording payment...');
+              doSave();
+            });
+            return;
+          }
+          doSave();
+        };
+
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          resetSubmittingState();
+          SchoolApp.showConfirm('You are offline — keep this tab open until it shows Saved. Record fee payment offline now?', function() {
+            confirmZeroOrSave();
           });
           return;
         }
 
-        doSave();
+        confirmZeroOrSave();
       });
     }
   }

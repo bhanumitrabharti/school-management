@@ -141,7 +141,7 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v99.1';
+window.APP_VERSION = window.APP_VERSION || 'v99.2';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
@@ -190,40 +190,52 @@ function wrappedQuery(target, ...constraints) {
   }
   return q;
 }
-async function _runFsWithRecovery(execFn, retryWithFreshDb) {
+function _beginPendingWrite() {
   try {
-    return await execFn();
-  } catch (err) {
-    if (!isFirestoreTerminatedError(err)) throw err;
-    console.warn('[Firestore Recovery] Detected terminated Firestore client during operation; recovering...');
-    try {
-      if (window.SchoolApp && typeof window.SchoolApp.logClientError === 'function') {
-        window.SchoolApp.logClientError('firestore_terminated', (err && err.code) || 'failed-precondition', {});
-      }
-    } catch (_) {}
-    let freshDb = null;
-    try {
-      freshDb = (window.SchoolApp && typeof window.SchoolApp.recoverFirestoreInstance === 'function')
-        ? await window.SchoolApp.recoverFirestoreInstance()
-        : createFirestoreInstance(window.db);
-    } catch (recErr) {
-      console.error('[Firestore Recovery] Failed to recreate instance:', recErr);
+    if (window.SchoolApp) {
+      window.SchoolApp._pendingWriteOps = (window.SchoolApp._pendingWriteOps || 0) + 1;
+      if (typeof window.SchoolApp.updateSyncStatusUI === 'function') window.SchoolApp.updateSyncStatusUI();
     }
-    if (!freshDb || isDbTerminated(freshDb)) {
+  } catch (_) {}
+}
+function _endPendingWrite() {
+  try {
+    if (window.SchoolApp) {
+      window.SchoolApp._pendingWriteOps = Math.max(0, (window.SchoolApp._pendingWriteOps || 1) - 1);
+      if (typeof window.SchoolApp.updateSyncStatusUI === 'function') window.SchoolApp.updateSyncStatusUI();
+      if (window.SchoolApp._pendingWriteOps === 0 && typeof waitForPendingWrites === 'function') {
+        var curDb = getLiveDb();
+        if (curDb && !isDbTerminated(curDb)) {
+          Promise.resolve(waitForPendingWrites(curDb))
+            .then(function() { if (window.SchoolApp && typeof window.SchoolApp.updateSyncStatusUI === 'function') window.SchoolApp.updateSyncStatusUI(); })
+            .catch(function() {});
+        }
+      }
+    }
+  } catch (_) {}
+}
+async function _runFsWithRecovery(execFn, retryWithFreshDb, isWriteOp) {
+  if (isWriteOp) _beginPendingWrite();
+  try {
+    try {
+      return await execFn();
+    } catch (err) {
+      if (!isFirestoreTerminatedError(err)) throw err;
+      console.warn('[Firestore Recovery] Detected terminated Firestore client during operation; recovering...');
       try {
         if (window.SchoolApp && typeof window.SchoolApp.logClientError === 'function') {
-          window.SchoolApp.logClientError('firestore_terminated', 'recovery_failed', {});
-        }
-        if (window.SchoolApp && typeof window.SchoolApp.showToast === 'function') {
-          window.SchoolApp.showToast('Session connection was reset. Please refresh the page to save your changes.', 'error');
+          window.SchoolApp.logClientError('firestore_terminated', (err && err.code) || 'failed-precondition', {});
         }
       } catch (_) {}
-      throw new Error('Please refresh the page and try again.');
-    }
-    try {
-      return await retryWithFreshDb(freshDb);
-    } catch (retryErr) {
-      if (isFirestoreTerminatedError(retryErr)) {
+      let freshDb = null;
+      try {
+        freshDb = (window.SchoolApp && typeof window.SchoolApp.recoverFirestoreInstance === 'function')
+          ? await window.SchoolApp.recoverFirestoreInstance()
+          : createFirestoreInstance(window.db);
+      } catch (recErr) {
+        console.error('[Firestore Recovery] Failed to recreate instance:', recErr);
+      }
+      if (!freshDb || isDbTerminated(freshDb)) {
         try {
           if (window.SchoolApp && typeof window.SchoolApp.logClientError === 'function') {
             window.SchoolApp.logClientError('firestore_terminated', 'recovery_failed', {});
@@ -234,8 +246,25 @@ async function _runFsWithRecovery(execFn, retryWithFreshDb) {
         } catch (_) {}
         throw new Error('Please refresh the page and try again.');
       }
-      throw retryErr;
+      try {
+        return await retryWithFreshDb(freshDb);
+      } catch (retryErr) {
+        if (isFirestoreTerminatedError(retryErr)) {
+          try {
+            if (window.SchoolApp && typeof window.SchoolApp.logClientError === 'function') {
+              window.SchoolApp.logClientError('firestore_terminated', 'recovery_failed', {});
+            }
+            if (window.SchoolApp && typeof window.SchoolApp.showToast === 'function') {
+              window.SchoolApp.showToast('Session connection was reset. Please refresh the page to save your changes.', 'error');
+            }
+          } catch (_) {}
+          throw new Error('Please refresh the page and try again.');
+        }
+        throw retryErr;
+      }
     }
+  } finally {
+    if (isWriteOp) _endPendingWrite();
   }
 }
 function wrappedSetDoc(ref, data, opts) {
@@ -244,38 +273,73 @@ function wrappedSetDoc(ref, data, opts) {
     (freshDb) => {
       const fRef = _rebindTarget(ref, freshDb);
       return opts !== undefined ? setDoc(fRef, data, opts) : setDoc(fRef, data);
-    }
+    },
+    true
   );
 }
 function wrappedUpdateDoc(ref, ...args) {
   return _runFsWithRecovery(
     () => updateDoc(ref, ...args),
-    (freshDb) => updateDoc(_rebindTarget(ref, freshDb), ...args)
+    (freshDb) => updateDoc(_rebindTarget(ref, freshDb), ...args),
+    true
   );
 }
 function wrappedDeleteDoc(ref) {
   return _runFsWithRecovery(
     () => deleteDoc(ref),
-    (freshDb) => deleteDoc(_rebindTarget(ref, freshDb))
+    (freshDb) => deleteDoc(_rebindTarget(ref, freshDb)),
+    true
   );
 }
 function wrappedGetDoc(ref) {
   return _runFsWithRecovery(
     () => getDoc(ref),
-    (freshDb) => getDoc(_rebindTarget(ref, freshDb))
+    (freshDb) => getDoc(_rebindTarget(ref, freshDb)),
+    false
   );
 }
 function wrappedGetDocFromServer(ref) {
   return _runFsWithRecovery(
     () => getDocFromServer(ref),
-    (freshDb) => getDocFromServer(_rebindTarget(ref, freshDb))
+    (freshDb) => getDocFromServer(_rebindTarget(ref, freshDb)),
+    false
   );
 }
 function wrappedGetDocs(target) {
   return _runFsWithRecovery(
     () => getDocs(target),
-    (freshDb) => getDocs(_rebindTarget(target, freshDb))
+    (freshDb) => getDocs(_rebindTarget(target, freshDb)),
+    false
   );
+}
+function wrappedOnSnapshot(target, optsOrNext, nextOrErr, maybeErr) {
+  let opts = null, onNext = null, onErr = null;
+  if (typeof optsOrNext === 'function') {
+    onNext = optsOrNext;
+    onErr = nextOrErr;
+  } else {
+    opts = optsOrNext;
+    onNext = nextOrErr;
+    onErr = maybeErr;
+  }
+  const trackedNext = function(snap) {
+    try {
+      const pathKey = (target && typeof target.path === 'string') ? target.path : '';
+      if (pathKey && window.SchoolApp && snap && snap.metadata) {
+        if (!window.SchoolApp._pendingDocPaths) window.SchoolApp._pendingDocPaths = new Set();
+        if (snap.metadata.hasPendingWrites) {
+          window.SchoolApp._pendingDocPaths.add(pathKey);
+        } else {
+          window.SchoolApp._pendingDocPaths.delete(pathKey);
+        }
+        if (typeof window.SchoolApp.updateSyncStatusUI === 'function') {
+          window.SchoolApp.updateSyncStatusUI();
+        }
+      }
+    } catch (_) {}
+    return onNext ? onNext.apply(this, arguments) : undefined;
+  };
+  return opts ? onSnapshot(target, opts, trackedNext, onErr) : onSnapshot(target, trackedNext, onErr);
 }
 function _wrapTransaction(tx, activeDb) {
   if (!tx || typeof tx !== 'object') return tx;
@@ -290,7 +354,8 @@ function wrappedRunTransaction(dbArg, updateFn, options) {
   const initialDb = (!dbArg || isDbTerminated(dbArg) || dbArg === _lastTerminatedDb) ? getLiveDb() : dbArg;
   return _runFsWithRecovery(
     () => runTransaction(initialDb, (tx) => updateFn(_wrapTransaction(tx, initialDb)), options),
-    (freshDb) => runTransaction(freshDb, (tx) => updateFn(_wrapTransaction(tx, freshDb)), options)
+    (freshDb) => runTransaction(freshDb, (tx) => updateFn(_wrapTransaction(tx, freshDb)), options),
+    true
   );
 }
 function wrappedWriteBatch(dbArg) {
@@ -326,13 +391,14 @@ function wrappedWriteBatch(dbArg) {
           else if (item.op === 'delete') retryBatch.delete(fRef);
         }
         return retryBatch.commit();
-      }
+      },
+      true
     )
   };
   return batchProxy;
 }
 
-window.firestore = { doc: wrappedDoc, getDoc: wrappedGetDoc, getDocFromServer: wrappedGetDocFromServer, setDoc: wrappedSetDoc, updateDoc: wrappedUpdateDoc, deleteDoc: wrappedDeleteDoc, collection: wrappedCollection, getDocs: wrappedGetDocs, onSnapshot, serverTimestamp: (typeof serverTimestamp !== 'undefined' ? serverTimestamp : undefined), increment: (typeof increment !== 'undefined' ? increment : undefined), FieldPath, waitForPendingWrites, terminate, clearIndexedDbPersistence, createFirestoreInstance, getDb: getLiveDb, isTerminatedError: isFirestoreTerminatedError, query: wrappedQuery, where, limit, orderBy, startAfter, writeBatch: wrappedWriteBatch, deleteField, arrayUnion, runTransaction: wrappedRunTransaction };
+window.firestore = { doc: wrappedDoc, getDoc: wrappedGetDoc, getDocFromServer: wrappedGetDocFromServer, setDoc: wrappedSetDoc, updateDoc: wrappedUpdateDoc, deleteDoc: wrappedDeleteDoc, collection: wrappedCollection, getDocs: wrappedGetDocs, onSnapshot: wrappedOnSnapshot, serverTimestamp: (typeof serverTimestamp !== 'undefined' ? serverTimestamp : undefined), increment: (typeof increment !== 'undefined' ? increment : undefined), FieldPath, waitForPendingWrites, terminate, clearIndexedDbPersistence, createFirestoreInstance, getDb: getLiveDb, isTerminatedError: isFirestoreTerminatedError, query: wrappedQuery, where, limit, orderBy, startAfter, writeBatch: wrappedWriteBatch, deleteField, arrayUnion, runTransaction: wrappedRunTransaction };
 const storage = getStorage(app);
 const urlParamsStorage = (typeof window !== 'undefined' && window.location) ? new URLSearchParams(window.location.search) : null;
 const storageEmulatorPort = (urlParamsStorage && urlParamsStorage.get('storage_emulator_port')) || (typeof window !== 'undefined' && window.__STORAGE_EMULATOR_PORT__);
@@ -366,8 +432,59 @@ window.openStudentProfile = function(studentId) {
 window.SchoolApp = {
   _saveQueue: Promise.resolve(),
   _pendingSaveCount: 0,
+  _pendingWriteOps: 0,
+  _pendingDocPaths: new Set(),
   _lastFeeSaveBlockedReason: null,
   _firestoreRecoveryPromise: null,
+
+  hasUnsyncedWrites: function() {
+    var pendingOps = this._pendingWriteOps || 0;
+    var pendingSave = this._pendingSaveCount || 0;
+    var pendingDocs = (this._pendingDocPaths && this._pendingDocPaths.size) || 0;
+    return pendingOps > 0 || pendingSave > 0 || pendingDocs > 0;
+  },
+
+  updateSyncStatusUI: function() {
+    if (typeof document === 'undefined') return;
+    var isPending = this.hasUnsyncedWrites();
+    var isOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+
+    var badge = document.getElementById('sync-status-badge');
+    var icon = document.getElementById('sync-status-icon');
+    var textEl = document.getElementById('sync-status-text');
+    if (badge && textEl) {
+      if (isPending) {
+        badge.style.color = 'var(--warning)';
+        badge.style.backgroundColor = 'rgba(245, 158, 11, 0.12)';
+        badge.style.borderColor = 'rgba(245, 158, 11, 0.32)';
+        if (icon) {
+          icon.textContent = 'sync';
+          icon.style.animation = 'app-spin 1.1s linear infinite';
+        }
+        textEl.textContent = 'Saving… / Not synced — keep this tab open';
+      } else {
+        badge.style.color = 'var(--success)';
+        badge.style.backgroundColor = 'rgba(16, 185, 129, 0.08)';
+        badge.style.borderColor = 'rgba(16, 185, 129, 0.18)';
+        if (icon) {
+          icon.textContent = 'cloud_done';
+          icon.style.animation = 'none';
+        }
+        textEl.textContent = 'Saved';
+      }
+    }
+
+    var banner = document.getElementById('offline-status-banner');
+    if (banner) {
+      if (isOffline) {
+        banner.classList.remove('hidden');
+        banner.style.display = 'flex';
+      } else {
+        banner.classList.add('hidden');
+        banner.style.display = 'none';
+      }
+    }
+  },
 
   getDb: function() {
     return getLiveDb();
@@ -696,7 +813,7 @@ window.SchoolApp = {
       var payload = {
         schoolId: String(sid).slice(0, 64),
         role: String(role).slice(0, 16),
-        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v99.1').slice(0, 24),
+        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v99.2').slice(0, 24),
         stage: String(stage || 'unknown').slice(0, 40),
         errorCode: String(errorCode || 'unknown').slice(0, 80),
         userAgentFamily: this.getUserAgentFamily()
@@ -1031,9 +1148,11 @@ window.SchoolApp = {
     }
     var self = this;
     self._pendingSaveCount = (self._pendingSaveCount || 0) + 1;
+    if (typeof self.updateSyncStatusUI === 'function') self.updateSyncStatusUI();
     var runSave = function() {
       return self._executeSave(bypassLoader, options).finally(function() {
         self._pendingSaveCount = Math.max(0, (self._pendingSaveCount || 1) - 1);
+        if (typeof self.updateSyncStatusUI === 'function') self.updateSyncStatusUI();
       });
     };
     var current = self._saveQueue || Promise.resolve();
@@ -1061,11 +1180,12 @@ window.SchoolApp = {
       this.showToast("View-only mode. Changes not saved during impersonation.", "warning");
       return false;
     }
-    if (!bypassLoader) {
+    var effectiveBypassLoader = bypassLoader || (typeof navigator !== 'undefined' && navigator.onLine === false);
+    if (!effectiveBypassLoader) {
       this.showLoader('Saving...');
     }
     try {
-      var prep = this.prepareSavePayload(options, bypassLoader);
+      var prep = this.prepareSavePayload(options, effectiveBypassLoader);
       if (!prep || !prep.success) {
         return false;
       }
@@ -3133,7 +3253,7 @@ window.SchoolApp = {
         var schoolCode = this.getSchoolCode((this.store && this.store.settings) || {}, currentSchoolId);
         var self = this;
 
-        if (fs && db && typeof fs.runTransaction === 'function') {
+        if (fs && db && typeof fs.runTransaction === 'function' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
           var txnResult = await fs.runTransaction(db, async function(transaction) {
             // Reads first
             var monthSnap = await transaction.get(docRef);
@@ -3912,11 +4032,23 @@ window.SchoolApp = {
     const indicator = document.getElementById('live-indicator');
     const dot = indicator ? indicator.querySelector('.live-dot') : null;
     const text = document.getElementById('live-status-text');
-    
+
+    if (typeof this.updateSyncStatusUI === 'function') {
+      this.updateSyncStatusUI();
+    }
+
     if (!indicator || !dot || !text) return;
-    
-    const isOnline = navigator.onLine;
-    if (isOnline && !fromCache) {
+
+    const isOnline = (typeof navigator === 'undefined') ? true : navigator.onLine;
+    if (!isOnline) {
+      indicator.style.color = 'var(--warning)';
+      indicator.style.backgroundColor = 'rgba(245, 158, 11, 0.12)';
+      indicator.style.borderColor = 'rgba(245, 158, 11, 0.28)';
+      dot.style.backgroundColor = 'var(--warning)';
+      dot.style.boxShadow = '0 0 6px var(--warning)';
+      dot.style.animation = 'pulse-dot-warning 1.8s infinite';
+      text.textContent = 'Offline';
+    } else if (!fromCache) {
       indicator.style.color = 'var(--success)';
       indicator.style.backgroundColor = 'rgba(16, 185, 129, 0.08)';
       indicator.style.borderColor = 'rgba(16, 185, 129, 0.15)';
@@ -3941,16 +4073,29 @@ window.SchoolApp = {
     }
 
     var self = this;
-    
-    if (!window.connectionEventsBound) {
+
+    if (typeof window !== 'undefined' && !window.connectionEventsBound) {
       window.connectionEventsBound = true;
       window.addEventListener('online', function() {
-        self.updateConnectionIndicator(true);
+        self.updateConnectionIndicator(false);
+        if (typeof self.updateSyncStatusUI === 'function') self.updateSyncStatusUI();
       });
       window.addEventListener('offline', function() {
         self.updateConnectionIndicator(true);
+        if (typeof self.updateSyncStatusUI === 'function') self.updateSyncStatusUI();
       });
     }
+    if (typeof window !== 'undefined' && !window._pitthuBeforeUnloadBound) {
+      window._pitthuBeforeUnloadBound = true;
+      window.addEventListener('beforeunload', function(e) {
+        if (window.SchoolApp && typeof window.SchoolApp.hasUnsyncedWrites === 'function' && window.SchoolApp.hasUnsyncedWrites()) {
+          e.preventDefault();
+          e.returnValue = 'You have unsynced changes';
+          return 'You have unsynced changes';
+        }
+      });
+    }
+    if (typeof this.updateSyncStatusUI === 'function') this.updateSyncStatusUI();
 
     return new Promise((resolve) => {
       var hostname = window.location.hostname.toLowerCase();
@@ -5916,16 +6061,21 @@ window.SchoolApp = {
   logout: async function(options) {
     var force = options && options.force;
     var flushTimeout = (options && options.timeout) || 2500;
-    this._isLoggingOut = true;
 
-    // Unsubscribe all live Firestore listeners BEFORE flushing/terminating client (prevents "client has already been terminated")
-    this._unsubscribeAllListeners(true);
+    // Unsynced-changes guard BEFORE tearing down listeners: block logout while pending writes exist unless forced
+    if (!force && typeof this.hasUnsyncedWrites === 'function' && this.hasUnsyncedWrites()) {
+      console.warn('[Logout] Blocked logout while unsynced writes are pending.');
+      this.showToast('Some changes are not synced yet — connect to internet before logging out', 'warning');
+      return false;
+    }
+
+    this._isLoggingOut = true;
 
     var waitFn = (window.firestore && window.firestore.waitForPendingWrites) || waitForPendingWrites;
     var termFn = (window.firestore && window.firestore.terminate) || terminate;
     var clearFn = (window.firestore && window.firestore.clearIndexedDbPersistence) || clearIndexedDbPersistence;
 
-    // Condition C2: Check and flush pending writes before tearing down persistence
+    // Condition C2: Check and flush pending writes BEFORE tearing down listeners or persistence
     if ((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db) && typeof waitFn === 'function') {
       try {
         await Promise.race([
@@ -5943,6 +6093,9 @@ window.SchoolApp = {
         }
       }
     }
+
+    // Unsubscribe all live Firestore listeners BEFORE terminating client (prevents "client has already been terminated")
+    this._unsubscribeAllListeners(true);
 
     // Pending writes flushed successfully: terminate Firestore & clear IndexedDB persistence (only if no sibling tab active)
     try {

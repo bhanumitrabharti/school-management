@@ -1335,84 +1335,112 @@
       }
     }
 
-    var submitBtn = document.getElementById('submit-attendance');
-    if (submitBtn) {
-      submitBtn.disabled = true;
-      submitBtn.innerHTML = '<span class="material-icons-round" style="animation: app-spin 0.85s linear infinite; display: inline-block; vertical-align: middle; margin-right: 6px;">sync</span> Saving...';
-    }
-    SchoolApp.showLoader('Saving attendance...');
-
-    try {
-      // Check for existing record
-      var existingIdx = SchoolApp.store.attendance.findIndex(function(a) {
-        return a.date === state.selectedDate &&
-               classesMatch(a.class, state.selectedClass, a.section, state.selectedSection) &&
-               normalizeSectionName(a.section) === normalizeSectionName(state.selectedSection);
-      });
-
-      var records = Object.keys(state.attendanceStatus).map(function(studentId) {
-        return { studentId: studentId, status: state.attendanceStatus[studentId] };
-      });
-
-      var teacherId = (SchoolApp.currentUser && (SchoolApp.currentUser.id || SchoolApp.currentUser.username)) || 'admin';
-      var attendanceRecord;
-
-      if (existingIdx !== -1) {
-        // Update existing
-        SchoolApp.store.attendance[existingIdx].records = records;
-        SchoolApp.store.attendance[existingIdx].teacherId = teacherId;
-        SchoolApp.store.attendance[existingIdx].timestamp = new Date().toISOString();
-        attendanceRecord = SchoolApp.store.attendance[existingIdx];
-      } else {
-        // Create new
-        attendanceRecord = {
-          id: SchoolApp.generateId(),
-          date: state.selectedDate,
-          class: state.selectedClass,
-          section: state.selectedSection,
-          teacherId: teacherId,
-          records: records,
-          timestamp: new Date().toISOString()
-        };
-        SchoolApp.store.attendance.push(attendanceRecord);
-      }
-
-      var saveSuccess = false;
-      if (typeof SchoolApp.saveAttendanceRecord === 'function') {
-        saveSuccess = await SchoolApp.saveAttendanceRecord(attendanceRecord, true);
-      } else {
-        saveSuccess = await SchoolApp.save(true);
-      }
-
-      if (saveSuccess !== false) {
-        if (existingIdx !== -1) {
-          SchoolApp.showToast('Attendance updated for Class ' + state.selectedClass + '-' + state.selectedSection + '.', 'success');
-        } else {
-          SchoolApp.showToast('Attendance submitted for Class ' + state.selectedClass + '-' + state.selectedSection + '!', 'success');
-        }
-      }
-      render();
-
-      // Auto-trigger Absent Student Parent Intimation modal if absent students exist
-      var absentStudentRecords = records.filter(function(r) { return r.status === 'absent'; });
-      if (absentStudentRecords.length > 0) {
-        var absentStudents = absentStudentRecords.map(function(r) {
-          return SchoolApp.store.students.find(function(s) { return s.id === r.studentId; });
-        }).filter(Boolean);
-
-        if (absentStudents.length > 0) {
-          setTimeout(function() {
-            showAbsentIntimationModal(absentStudents, state.selectedClass, state.selectedSection, state.selectedDate);
-          }, 300);
-        }
-      }
-    } finally {
-      SchoolApp.hideLoader();
+    var executeAttendanceSubmit = async function() {
+      var isOfflineSubmit = (typeof navigator !== 'undefined' && navigator.onLine === false);
+      var submitBtn = document.getElementById('submit-attendance');
       if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = '<span class="material-icons-round">save</span> Submit Attendance';
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<span class="material-icons-round" style="animation: app-spin 0.85s linear infinite; display: inline-block; vertical-align: middle; margin-right: 6px;">sync</span> Saving...';
       }
+      if (!isOfflineSubmit) {
+        SchoolApp.showLoader('Saving attendance...');
+      }
+
+      try {
+        // Check for existing record
+        var existingIdx = SchoolApp.store.attendance.findIndex(function(a) {
+          return a.date === state.selectedDate &&
+                 classesMatch(a.class, state.selectedClass, a.section, state.selectedSection) &&
+                 normalizeSectionName(a.section) === normalizeSectionName(state.selectedSection);
+        });
+
+        var records = Object.keys(state.attendanceStatus).map(function(studentId) {
+          return { studentId: studentId, status: state.attendanceStatus[studentId] };
+        });
+
+        var teacherId = (SchoolApp.currentUser && (SchoolApp.currentUser.id || SchoolApp.currentUser.username)) || 'admin';
+        var attendanceRecord;
+
+        if (existingIdx !== -1) {
+          // Update existing
+          SchoolApp.store.attendance[existingIdx].records = records;
+          SchoolApp.store.attendance[existingIdx].teacherId = teacherId;
+          SchoolApp.store.attendance[existingIdx].timestamp = new Date().toISOString();
+          attendanceRecord = SchoolApp.store.attendance[existingIdx];
+        } else {
+          // Create new
+          attendanceRecord = {
+            id: SchoolApp.generateId(),
+            date: state.selectedDate,
+            class: state.selectedClass,
+            section: state.selectedSection,
+            teacherId: teacherId,
+            records: records,
+            timestamp: new Date().toISOString()
+          };
+          SchoolApp.store.attendance.push(attendanceRecord);
+        }
+
+        var savePromise = (typeof SchoolApp.saveAttendanceRecord === 'function')
+          ? SchoolApp.saveAttendanceRecord(attendanceRecord, true)
+          : SchoolApp.save(true);
+
+        if (isOfflineSubmit) {
+          SchoolApp.showToast('You are offline — keep this tab open until it shows Saved.', 'warning');
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = '<span class="material-icons-round">save</span> Submit Attendance';
+          }
+          savePromise.then(function(ok) {
+            if (ok !== false) {
+              SchoolApp.showToast('Attendance synced for Class ' + state.selectedClass + '-' + state.selectedSection + '!', 'success');
+              render();
+            }
+          }).catch(function() {});
+          return;
+        }
+
+        var saveSuccess = await savePromise;
+
+        if (saveSuccess !== false) {
+          if (existingIdx !== -1) {
+            SchoolApp.showToast('Attendance updated for Class ' + state.selectedClass + '-' + state.selectedSection + '.', 'success');
+          } else {
+            SchoolApp.showToast('Attendance submitted for Class ' + state.selectedClass + '-' + state.selectedSection + '!', 'success');
+          }
+        }
+        render();
+
+        // Auto-trigger Absent Student Parent Intimation modal if absent students exist
+        var absentStudentRecords = records.filter(function(r) { return r.status === 'absent'; });
+        if (absentStudentRecords.length > 0) {
+          var absentStudents = absentStudentRecords.map(function(r) {
+            return SchoolApp.store.students.find(function(s) { return s.id === r.studentId; });
+          }).filter(Boolean);
+
+          if (absentStudents.length > 0) {
+            setTimeout(function() {
+              showAbsentIntimationModal(absentStudents, state.selectedClass, state.selectedSection, state.selectedDate);
+            }, 300);
+          }
+        }
+      } finally {
+        SchoolApp.hideLoader();
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.innerHTML = '<span class="material-icons-round">save</span> Submit Attendance';
+        }
+      }
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      SchoolApp.showConfirm('You are offline — keep this tab open until it shows Saved. Continue submitting attendance?', function() {
+        executeAttendanceSubmit();
+      });
+      return;
     }
+
+    await executeAttendanceSubmit();
   }
 
   function viewAttendanceDetail(recordOrId) {
