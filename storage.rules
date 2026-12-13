@@ -90,5 +90,17 @@ service firebase.storage {
       allow read: if isSchoolAdmin(schoolId);
       allow write: if isSchoolAdmin(schoolId) && isValidAccountDoc();
     }
+
+    // 5. v102 Homework Attachments (jpg/png/pdf, max 2 MB; parents read via short-lived signed URLs ONLY)
+    match /tenant_uploads/{schoolId}/homework/{homeworkId}/{fileName} {
+      allow read: if isSchoolAdmin(schoolId) || isSchoolTeacher(schoolId) || isSuperAdmin();
+      allow write: if (isSchoolAdmin(schoolId) || isSchoolTeacher(schoolId))
+                   && firestore.get(/databases/(default)/documents/tenant_data/$(schoolId)).data.get('settings', {}).get('homeworkEnabled', false) == true
+                   && (request.resource == null || (
+                        request.resource.size <= 2 * 1024 * 1024
+                        && (request.resource.contentType.matches('image/(jpeg|jpg|png)') || request.resource.contentType == 'application/pdf')
+                        && fileName.matches('^[a-zA-Z0-9._-]+\\.(jpg|jpeg|png|pdf)$')
+                      ));
+    }
   }
 }

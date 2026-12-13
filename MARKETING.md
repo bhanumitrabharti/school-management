@@ -69,3 +69,34 @@ None of the events below send names, phone numbers, email addresses, school name
 - Clicking **Accept** updates all 4 signals to `'granted'`, saves the choice in `localStorage`, and loads Meta Pixel / Google Ads (if configured).
 - Clicking **Only necessary** keeps all 4 signals `'denied'` and hides the banner without loading Meta/Ads scripts.
 - Visitors can revisit their choice anytime via **"Cookie settings"** in the footer of every marketing page.
+
+---
+
+## 5. Meta WhatsApp Cloud API — Homework Daily Summary (`v102`)
+
+`/api/send-whatsapp` supports `action: 'homework-daily'` to send **one summary message per unique parent phone per day** (automatically deduplicating siblings sharing a parent phone). It stays completely inactive unless the school enables both `settings.homeworkEnabled` and `settings.whatsappHomework.enabled` AND sets an approved template name AND the server has Meta Cloud API credentials configured.
+
+### Required Environment Variables (Vercel Project Settings)
+
+- `WHATSAPP_ACCESS_TOKEN` — Permanent System User access token from Meta Business Manager (`business.facebook.com → Settings → System Users → Generate Token` with `whatsapp_business_messaging`).
+- `WHATSAPP_PHONE_NUMBER_ID` — Phone Number ID from WhatsApp Manager (`developers.facebook.com → WhatsApp → API Setup`).
+- `CRON_SECRET` *(optional, only if wiring a scheduled external/Vercel cron GET/POST trigger with `Authorization: Bearer <CRON_SECRET>`)* — Schools without automated cron still have the Admin **"Send today's homework on WhatsApp"** button inside the Homework module once configured.
+
+### Meta Template Setup Checklist
+
+1. Open **WhatsApp Manager → Account tools → Message templates → Create Template**.
+2. Choose Category: **Utility**, Language: **English (`en`)**.
+3. Template Name: `daily_homework_summary` (lowercase letters, digits, underscores only).
+4. **Body text** (5 positional variables matching `api/send-whatsapp.js`):
+
+```text
+Namaste! Daily homework update for {{1}} ({{2}}) on {{3}}: {{4}} assignment(s) posted today. View full details and attachments in the Pitthu Parent Portal: {{5}}
+```
+
+5. Submit sample values when Meta prompts:
+   - `{{1}}`: `Aarav` (child first name, or `Aarav & Diya` for siblings)
+   - `{{2}}`: `Class 1-A`
+   - `{{3}}`: `13-12-2026`
+   - `{{4}}`: `2`
+   - `{{5}}`: `https://parents.ctrlshifts.in`
+6. Once status becomes **Approved**, open the school's **Admin Panel → School Settings → Homework & WhatsApp Daily Summary**, check **Enable WhatsApp Daily Homework Summary**, enter `daily_homework_summary` in **Approved Meta Template Name**, and save.

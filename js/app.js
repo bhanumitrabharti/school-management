@@ -141,7 +141,7 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v101.3';
+window.APP_VERSION = window.APP_VERSION || 'v102';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
@@ -820,7 +820,7 @@ window.SchoolApp = {
       var payload = {
         schoolId: String(sid).slice(0, 64),
         role: String(role).slice(0, 16),
-        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v101.3').slice(0, 24),
+        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v102').slice(0, 24),
         stage: String(stage || 'unknown').slice(0, 40),
         errorCode: String(errorCode || 'unknown').slice(0, 80),
         userAgentFamily: this.getUserAgentFamily()
@@ -1371,6 +1371,8 @@ window.SchoolApp = {
     this._lastServerStudentsMap = null;
     this._subcollectionEverLoaded = false;
     this._frozenRootStudents = null;
+    this._homeworkLoadedForSchool = null;
+    if (this.store) this.store.homework = [];
     if (this._pendingDocPaths && typeof this._pendingDocPaths.clear === 'function') {
       this._pendingDocPaths.clear();
     }
@@ -4888,6 +4890,9 @@ window.SchoolApp = {
             }
           }
           if (self.currentPage && firstResolveCalled) {
+            if (self.currentUser && typeof self.renderSidebarNav === 'function') {
+              self.renderSidebarNav();
+            }
             console.log("Auto-refreshing active page: " + self.currentPage);
             if (self.currentPage === 'dashboard') {
               self.renderDashboard();
@@ -6645,9 +6650,15 @@ window.SchoolApp = {
       if (page === 'accounts' && (!self.isAdmin() || !self.checkFeatureAccess('accounts'))) {
         shouldRemove = true;
       }
+      if (page === 'homework' && (!self.isHomeworkEnabled || !self.isHomeworkEnabled())) {
+        shouldRemove = true;
+      }
 
       if (shouldRemove) {
         item.remove();
+      } else if (page === 'accounts' || page === 'homework') {
+        item.style.display = '';
+        item.classList.remove('hidden');
       }
     });
 
@@ -6705,6 +6716,11 @@ window.SchoolApp = {
     }
 
     // Strict paywall logic
+    if (pageName === 'homework' && (!this.isHomeworkEnabled || !this.isHomeworkEnabled())) {
+      this.showToast('Homework module is not enabled for this school.', 'warning');
+      if (this.currentPage && this.currentPage !== 'homework') return;
+      pageName = 'dashboard';
+    }
     if (pageName && !this.checkFeatureAccess(pageName)) {
       this.showUpsellModal(pageName);
       return;
@@ -6771,6 +6787,7 @@ window.SchoolApp = {
       accounts: 'Accounts & Expenses',
       timetable: 'Timetable Management',
       exams: 'Exams',
+      homework: 'Homework',
       documents: 'Document & ID Generator',
       admin: 'Admin Panel',
       help: 'Help & Support',
@@ -7044,7 +7061,29 @@ window.SchoolApp = {
     }, { once: true });
   },
 
+  isHomeworkEnabled: function() {
+    var s = (this.store && this.store.settings) || {};
+    return s.homeworkEnabled === true;
+  },
+
+  loadHomeworkCountForToday: async function(schoolId) {
+    if (!schoolId || !this.isHomeworkEnabled()) return;
+    if (this._homeworkLoadedForSchool === schoolId) return;
+    this._homeworkLoadedForSchool = schoolId;
+    try {
+      if (window.HomeworkModule && typeof window.HomeworkModule.loadHomeworkList === 'function') {
+        await window.HomeworkModule.loadHomeworkList(true);
+        if (this.currentPage === 'dashboard' && !this._isLoggingOut && typeof this.renderDashboard === 'function') {
+          this.renderDashboard();
+        }
+      }
+    } catch (_) {}
+  },
+
   checkFeatureAccess: function(page) {
+    if (page === 'homework') {
+      return this.isHomeworkEnabled();
+    }
     if (page === 'accounts') {
       if (!this.isAdmin()) return false;
       var currentSchoolId = (this.store && this.store.currentSchoolId) || "";
@@ -8507,6 +8546,9 @@ window.SchoolApp = {
     html += '<div class="card"><div class="card-header"><h3><span class="material-icons-round">flash_on</span> Quick Actions</h3></div><div class="card-body"><div class="quick-actions-grid">';
     html += '<button class="quick-action-btn" onclick="SchoolApp.navigate(\'students\')"><span class="material-icons-round">person_add</span>Manage Students</button>';
     html += '<button class="quick-action-btn" onclick="SchoolApp.navigate(\'attendance\')"><span class="material-icons-round">fact_check</span>Mark Attendance</button>';
+    if (this.isHomeworkEnabled && this.isHomeworkEnabled()) {
+      html += '<button class="quick-action-btn" onclick="SchoolApp.navigate(\'homework\')"><span class="material-icons-round">menu_book</span>Give Homework</button>';
+    }
     html += '<button class="quick-action-btn" onclick="SchoolApp.navigate(\'teachers\')"><span class="material-icons-round">group</span>View Teachers</button>';
     if (this.isAdmin()) {
       html += '<button class="quick-action-btn" onclick="SchoolApp.navigate(\'admin\')"><span class="material-icons-round">settings</span>Admin Settings</button>';
@@ -8646,6 +8688,19 @@ window.SchoolApp = {
     
     // Teacher's own Attendance Card
     html += '<div class="stat-card cyan" style="cursor: pointer;" onclick="SchoolApp.navigate(\'teacher-attendance\')" title="View My Attendance"><div class="stat-icon"><span class="material-icons-round">fingerprint</span></div><div class="stat-info"><div class="stat-number"' + (isTeacherHydrating ? '>' + tKpiSkeleton : ' data-count="' + teacherAttendancePerc + '">0') + '</div><div class="stat-label">My Attendance % (This Month)</div></div></div>';
+
+    if (this.isHomeworkEnabled && this.isHomeworkEnabled()) {
+      var hwSchoolId = (this.store && this.store.currentSchoolId) || '';
+      var hwTodayStr = (typeof this.getLocalDateString === 'function') ? this.getLocalDateString() : new Date().toISOString().slice(0, 10);
+      var myTeacherId = (this.currentUser && this.currentUser.id) || '';
+      if (this._homeworkLoadedForSchool !== hwSchoolId) {
+        this.loadHomeworkCountForToday(hwSchoolId);
+      }
+      var hwGivenTodayCount = (this.store.homework || []).filter(function(hw) {
+        return hw && hw.status === 'active' && String(hw.assignedDate || '').slice(0, 10) === hwTodayStr && (!myTeacherId || hw.createdBy === myTeacherId);
+      }).length;
+      html += '<div class="stat-card pink" id="teacher-hw-today-card" style="cursor: pointer;" onclick="SchoolApp.navigate(\'homework\')" title="View & Give Homework"><div class="stat-icon"><span class="material-icons-round">menu_book</span></div><div class="stat-info"><div class="stat-number" data-count="' + hwGivenTodayCount + '">' + hwGivenTodayCount + '</div><div class="stat-label">Homework given today</div></div></div>';
+    }
     html += '</div>';
 
     // Digital Notice Board Widget (published notices only)
@@ -8775,6 +8830,9 @@ window.SchoolApp = {
     html += '<div class="card mt-3"><div class="card-header"><h3><span class="material-icons-round">flash_on</span> Quick Actions</h3></div><div class="card-body"><div class="quick-actions-grid">';
     html += '<button class="quick-action-btn" onclick="SchoolApp.navigate(\'students\')"><span class="material-icons-round">school</span>My Students</button>';
     html += '<button class="quick-action-btn" onclick="SchoolApp.navigate(\'attendance\')"><span class="material-icons-round">fact_check</span>Mark Attendance</button>';
+    if (this.isHomeworkEnabled && this.isHomeworkEnabled()) {
+      html += '<button class="quick-action-btn" onclick="SchoolApp.navigate(\'homework\')"><span class="material-icons-round">menu_book</span>Give Homework</button>';
+    }
     html += '<button class="quick-action-btn" onclick="SchoolApp.navigate(\'teacher-attendance\')"><span class="material-icons-round">fingerprint</span>My Attendance</button>';
     html += '<button class="quick-action-btn" onclick="SchoolApp.navigate(\'help\')"><span class="material-icons-round">support</span>Help & Support</button>';
     html += '</div></div></div>';
@@ -8912,6 +8970,18 @@ window.SchoolApp = {
       }
     }
 
+    // Homework nav item is strictly gated behind isHomeworkEnabled()
+    var homeworkNav = document.getElementById('nav-homework');
+    if (homeworkNav) {
+      if (self.isHomeworkEnabled && self.isHomeworkEnabled()) {
+        homeworkNav.style.display = '';
+        homeworkNav.classList.remove('hidden');
+      } else {
+        homeworkNav.style.display = 'none';
+        homeworkNav.classList.add('hidden');
+      }
+    }
+
     // Show/hide My Attendance based on Teachers & Staff module
     var myAttendanceNav = document.querySelector('[data-page="teacher-attendance"]');
     if (myAttendanceNav) {
@@ -8938,7 +9008,7 @@ window.SchoolApp = {
     }
 
     // List of valid pages
-    var validPages = ['dashboard', 'students', 'teachers', 'attendance', 'fees', 'timetable', 'exams', 'admin', 'help', 'teacher-attendance', 'documents', 'accounts', 'payroll'];
+    var validPages = ['dashboard', 'students', 'teachers', 'attendance', 'fees', 'timetable', 'exams', 'homework', 'admin', 'help', 'teacher-attendance', 'documents', 'accounts', 'payroll'];
     if (validPages.indexOf(targetPage) === -1) {
       targetPage = 'dashboard';
     }
@@ -9014,7 +9084,7 @@ window.SchoolApp = {
       }
       if (!page) page = 'dashboard';
 
-      var validPages = ['dashboard', 'students', 'teachers', 'attendance', 'fees', 'timetable', 'exams', 'admin', 'help', 'teacher-attendance', 'documents', 'accounts', 'payroll'];
+      var validPages = ['dashboard', 'students', 'teachers', 'attendance', 'fees', 'timetable', 'exams', 'homework', 'admin', 'help', 'teacher-attendance', 'documents', 'accounts', 'payroll'];
       if (validPages.indexOf(page) === -1) {
         page = 'dashboard';
       }

@@ -457,4 +457,68 @@
         }
     };
 
+    /**
+     * Uploads a homework attachment (jpg/jpeg/png/pdf, max 2 MB) to:
+     * tenant_uploads/{schoolId}/homework/{homeworkId}/{fileName}
+     * Compresses images client-side before upload.
+     * @param {File} file
+     * @param {string} schoolId
+     * @param {string} homeworkId
+     * @returns {Promise<{ path: string, name: string, type: string, size: number, token?: string }>}
+     */
+    StorageUtils.uploadHomeworkAttachment = async function (file, schoolId, homeworkId) {
+        if (!window.storage || !window.storageSDK) {
+            throw new Error('Firebase Storage is not initialized.');
+        }
+        if (!file || !schoolId || !homeworkId) {
+            throw new Error('Missing file, schoolId, or homeworkId.');
+        }
+        var maxBytes = 2 * 1024 * 1024;
+        var origName = String(file.name || 'attachment').trim();
+        var lowerName = origName.toLowerCase();
+        var isPdf = (file.type === 'application/pdf') || lowerName.endsWith('.pdf');
+        var isJpg = (file.type === 'image/jpeg' || file.type === 'image/jpg' || lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg'));
+        var isPng = (file.type === 'image/png' || lowerName.endsWith('.png'));
+
+        if (!isPdf && !isJpg && !isPng) {
+            throw new Error('Only JPG, PNG, and PDF files are allowed.');
+        }
+
+        var uploadBlob = file;
+        var finalExt = isPdf ? 'pdf' : (isPng ? 'png' : 'jpg');
+        var finalType = isPdf ? 'application/pdf' : (isPng ? 'image/png' : 'image/jpeg');
+
+        if (!isPdf) {
+            // Compress images client-side while preserving clarity for worksheets/notes
+            uploadBlob = await StorageUtils.compressImageBlob(file, 1400, 1.5 * 1024 * 1024);
+            finalType = uploadBlob.type || finalType;
+            if (finalType === 'image/png') finalExt = 'png';
+            else finalExt = 'jpg';
+        }
+
+        if (uploadBlob.size > maxBytes) {
+            throw new Error('Attachment exceeds maximum 2 MB limit.');
+        }
+
+        var safeStem = origName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) || 'file';
+        var storageFileName = Date.now() + '_' + safeStem + '.' + finalExt;
+        var storagePath = 'tenant_uploads/' + schoolId + '/homework/' + homeworkId + '/' + storageFileName;
+        var storageRef = window.storageSDK.ref(window.storage, storagePath);
+        var snapshot = await window.storageSDK.uploadBytes(storageRef, uploadBlob, { contentType: finalType });
+        var dlUrl = '';
+        try {
+            dlUrl = await window.storageSDK.getDownloadURL(snapshot.ref);
+        } catch (_) {}
+        var tokenMatch = dlUrl ? dlUrl.match(/[?&]token=([^&]+)/) : null;
+
+        return {
+            path: storagePath,
+            name: origName,
+            type: finalType,
+            size: uploadBlob.size,
+            url: dlUrl || '',
+            token: tokenMatch ? decodeURIComponent(tokenMatch[1]) : ''
+        };
+    };
+
 })();

@@ -155,7 +155,7 @@ async function authenticateParentRequest(req, res, moduleKey) {
   if (moduleKey) {
     const modules = portalConfig.modules || {};
     let isModuleActive = true;
-    if (moduleKey === 'exams' || moduleKey === 'reportCards' || moduleKey === 'fees' || moduleKey === 'feePayment') {
+    if (moduleKey === 'exams' || moduleKey === 'reportCards' || moduleKey === 'fees' || moduleKey === 'feePayment' || moduleKey === 'homework') {
       isModuleActive = modules[moduleKey] === true;
     } else {
       isModuleActive = modules[moduleKey] !== false;

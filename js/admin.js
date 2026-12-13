@@ -3315,7 +3315,40 @@
     html += '          <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer;"><input type="checkbox" id="pp-toggle-notices" ' + (ppNotices ? 'checked' : '') + '> Notices & Circulars</label>';
     html += '          <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer;"><input type="checkbox" id="pp-toggle-fees" ' + (ppFees ? 'checked' : '') + '> Fee Details & Receipts</label>';
     html += '          <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer;"><input type="checkbox" id="pp-toggle-feePayment" ' + (ppFeePayment ? 'checked' : '') + '> Fee Payment (UPI QR)</label>';
+    html += '          <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer;"><input type="checkbox" id="pp-toggle-homework" ' + ((pp.homework !== false) ? 'checked' : '') + '> Homework View</label>';
     html += '        </div>';
+    html += '      </div>';
+    html += '    </div>';
+    html += '  </div>';
+
+    // Card 10: Homework & WhatsApp Daily Summary
+    var hwEnabled = (s.homeworkEnabled === true);
+    var waHw = s.whatsappHomework || {};
+    var waHwEnabled = (waHw.enabled === true);
+    var waHwTemplate = String(waHw.templateName || '');
+    var waHwTime = String(waHw.sendTimeIst || '18:00');
+    var waHwReady = (waHwEnabled && waHwTemplate.trim().length > 0);
+
+    html += '  <div class="card" id="settings-homework-card">';
+    html += '    <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">';
+    html += '      <div>';
+    html += '        <h3><span class="material-icons-round">menu_book</span> Homework &amp; WhatsApp Daily Summary</h3>';
+    html += '        <p style="font-size:12px; color:var(--text-secondary); margin:4px 0 0 0;">Enable the Homework module for teachers &amp; parents, and configure automated Meta WhatsApp template summaries.</p>';
+    html += '      </div>';
+    html += '      <span class="badge ' + (waHwReady ? 'badge-success' : 'badge-warning') + '">' + (waHwReady ? 'Template Configured' : 'WhatsApp not configured') + '</span>';
+    html += '    </div>';
+    html += '    <div class="card-body" style="display:flex; flex-direction:column; gap:14px;">';
+    html += '      <label style="display:flex; align-items:center; gap:10px; font-weight:600; font-size:14px; cursor:pointer;">';
+    html += '        <input type="checkbox" id="settings-homework-enabled" ' + (hwEnabled ? 'checked' : '') + ' style="width:18px; height:18px;">';
+    html += '        <span>Enable Homework Module (Teachers &amp; Parent Portal)</span>';
+    html += '      </label>';
+    html += '      <div class="admin-form-grid">';
+    html += '        <div class="form-group" style="display:flex; align-items:center; gap:8px; grid-column:1 / -1;">';
+    html += '          <input type="checkbox" id="settings-wa-hw-enabled" ' + (waHwEnabled ? 'checked' : '') + ' style="width:16px; height:16px;">';
+    html += '          <label for="settings-wa-hw-enabled" class="form-label" style="margin:0; cursor:pointer;">Enable WhatsApp Daily Homework Summary (requires Meta template &amp; server env vars)</label>';
+    html += '        </div>';
+    html += '        <div class="form-group"><label class="form-label">Approved Meta Template Name</label><input type="text" class="form-input" id="settings-wa-hw-template" placeholder="e.g. daily_homework_summary" value="' + escapeAttr(waHwTemplate) + '"></div>';
+    html += '        <div class="form-group"><label class="form-label">Scheduled Send Time (IST)</label><input type="time" class="form-input" id="settings-wa-hw-time" value="' + escapeAttr(waHwTime) + '"></div>';
     html += '      </div>';
     html += '    </div>';
     html += '  </div>';
@@ -5713,6 +5746,7 @@
             notices: getChecked('pp-toggle-notices', true),
             fees: getChecked('pp-toggle-fees', false),
             feePayment: getChecked('pp-toggle-feePayment', false),
+            homework: getChecked('pp-toggle-homework', true),
             allowProfile: getChecked('pp-toggle-profile', true),
             allowAttendance: getChecked('pp-toggle-attendance', true),
             allowTimetable: getChecked('pp-toggle-timetable', true),
@@ -5721,9 +5755,26 @@
             allowNotices: getChecked('pp-toggle-notices', true),
             allowFees: getChecked('pp-toggle-fees', false),
             allowUpiPayment: getChecked('pp-toggle-feePayment', false),
+            allowHomework: getChecked('pp-toggle-homework', true),
             updatedAt: new Date().toISOString()
           };
           s.parentPortal = portalCfg;
+
+          // Parse Homework & WhatsApp settings cleanly
+          var hwToggleEl = document.getElementById('settings-homework-enabled');
+          if (hwToggleEl) {
+            s.homeworkEnabled = !!hwToggleEl.checked;
+          }
+          var waHwEl = document.getElementById('settings-wa-hw-enabled');
+          var waTplEl = document.getElementById('settings-wa-hw-template');
+          var waTimeEl = document.getElementById('settings-wa-hw-time');
+          if (waHwEl || waTplEl || waTimeEl) {
+            s.whatsappHomework = {
+              enabled: waHwEl ? !!waHwEl.checked : false,
+              templateName: waTplEl ? waTplEl.value.trim() : '',
+              sendTimeIst: waTimeEl ? (waTimeEl.value.trim() || '18:00') : '18:00'
+            };
+          }
 
           // Dot-path write to settings.parentPortal AND portal/config in one batch
           if (window.firestore && currentSchoolId) {
@@ -5740,7 +5791,8 @@
                   reportCards: portalCfg.reportCards,
                   notices: portalCfg.notices,
                   fees: portalCfg.fees,
-                  feePayment: portalCfg.feePayment
+                  feePayment: portalCfg.feePayment,
+                  homework: (s.homeworkEnabled === true) && (portalCfg.homework !== false)
                 },
                 schoolName: (typeof SchoolApp.getSchoolName === 'function' ? SchoolApp.getSchoolName() : (s.schoolName || '')),
                 logoUrl: (typeof SchoolApp.getLogoUrl === 'function' ? SchoolApp.getLogoUrl() : (s.logoUrl || '')),
@@ -5808,6 +5860,9 @@
 
         // Save to Firestore and verify success
         var success = await SchoolApp.save(true);
+        if (success && typeof SchoolApp.renderSidebarNav === 'function') {
+          SchoolApp.renderSidebarNav();
+        }
         SchoolApp.hideLoader();
         
         saveBtn.disabled = false;

@@ -5,6 +5,7 @@ const vm = require('vm');
 const files = [
   'js/app.js',
   'js/exams.js', 
+  'js/homework.js',
   'js/admin.js',
   'js/teachers.js',
   'js/fees.js',

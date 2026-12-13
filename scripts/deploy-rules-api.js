@@ -18,6 +18,7 @@ const path = require('path');
 
 function parseArgs() {
   let expectedCommit = null;
+  let target = 'firestore';
   for (let i = 2; i < process.argv.length; i++) {
     const arg = process.argv[i];
     if (arg === '--expect-commit') {
@@ -25,9 +26,16 @@ function parseArgs() {
       i++;
     } else if (arg.startsWith('--expect-commit=')) {
       expectedCommit = arg.slice('--expect-commit='.length);
+    } else if (arg === '--storage') {
+      target = 'storage';
+    } else if (arg.startsWith('--target=')) {
+      target = arg.slice('--target='.length).toLowerCase();
+    } else if (arg === '--target') {
+      target = String(process.argv[i + 1] || 'firestore').toLowerCase();
+      i++;
     }
   }
-  return { expectedCommit };
+  return { expectedCommit, target };
 }
 
 function verifyGitCommit(repoRoot, expectedCommit) {
@@ -71,19 +79,13 @@ function verifyGitCommit(repoRoot, expectedCommit) {
   return currentHead;
 }
 
-async function deployRules() {
-  const repoRoot = path.resolve(__dirname, '..');
-  const { expectedCommit } = parseArgs();
-
-  // Guard 1: Enforce expected git commit
-  const commitHash = verifyGitCommit(repoRoot, expectedCommit);
-
-  const keyPath = path.resolve(repoRoot, 'service-account-key.json');
-  if (!fs.existsSync(keyPath)) {
-    throw new Error('service-account-key.json not found!');
-  }
-
-  const rulesPath = path.resolve(repoRoot, 'firestore.rules');
+async function deploySingleTarget(client, repoRoot, commitHash, targetType) {
+  const isStorage = targetType === 'storage';
+  const fileName = isStorage ? 'storage.rules' : 'firestore.rules';
+  const releaseName = isStorage
+    ? 'projects/ctrl-shift-solutions/releases/firebase.storage/ctrl-shift-solutions.firebasestorage.app'
+    : 'projects/ctrl-shift-solutions/releases/cloud.firestore';
+  const rulesPath = path.resolve(repoRoot, fileName);
   if (!fs.existsSync(rulesPath)) {
     throw new Error(`Rules file not found at: ${rulesPath}`);
   }
@@ -97,6 +99,7 @@ async function deployRules() {
 
   console.log('\n--- Rules File Inspection ---');
   console.log(`Repository Root: ${repoRoot}`);
+  console.log(`Target:          ${targetType}`);
   console.log(`Rules File:      ${rulesPath}`);
   console.log(`Git Commit:      ${commitHash}`);
   console.log(`Line Count:      ${lineCount}`);
@@ -104,17 +107,7 @@ async function deployRules() {
   console.log(`SHA-256:         ${rawSha256}`);
   console.log('-----------------------------\n');
 
-  const auth = new GoogleAuth({
-    keyFile: keyPath,
-    scopes: [
-      'https://www.googleapis.com/auth/cloud-platform',
-      'https://www.googleapis.com/auth/firebase'
-    ]
-  });
-
-  const client = await auth.getClient();
-
-  console.log('1. Creating new ruleset on Firebase Rules API...');
+  console.log(`1. Creating new ${fileName} ruleset on Firebase Rules API...`);
   const createRes = await client.request({
     url: 'https://firebaserules.googleapis.com/v1/projects/ctrl-shift-solutions/rulesets',
     method: 'POST',
@@ -122,7 +115,7 @@ async function deployRules() {
       source: {
         files: [
           {
-            name: 'firestore.rules',
+            name: fileName,
             content: rulesContent
           }
         ]
@@ -133,13 +126,13 @@ async function deployRules() {
   const newRulesetName = createRes.data.name;
   console.log('✅ Ruleset created successfully:', newRulesetName);
 
-  console.log('2. Releasing new ruleset to projects/ctrl-shift-solutions/releases/cloud.firestore...');
+  console.log(`2. Releasing new ruleset to ${releaseName}...`);
   const releaseRes = await client.request({
-    url: 'https://firebaserules.googleapis.com/v1/projects/ctrl-shift-solutions/releases/cloud.firestore',
+    url: `https://firebaserules.googleapis.com/v1/${releaseName}`,
     method: 'PATCH',
     data: {
       release: {
-        name: 'projects/ctrl-shift-solutions/releases/cloud.firestore',
+        name: releaseName,
         rulesetName: newRulesetName
       }
     }
@@ -152,7 +145,7 @@ async function deployRules() {
   // Guard 3: Fetch live release and source back from Rules API and verify byte-for-byte parity
   console.log('\n3. Fetching live release from Rules API for verification...');
   const liveReleaseRes = await client.request({
-    url: 'https://firebaserules.googleapis.com/v1/projects/ctrl-shift-solutions/releases/cloud.firestore',
+    url: `https://firebaserules.googleapis.com/v1/${releaseName}`,
     method: 'GET'
   });
 
@@ -168,9 +161,9 @@ async function deployRules() {
   });
 
   const liveFiles = (liveRulesetRes.data.source && liveRulesetRes.data.source.files) || [];
-  const liveRulesFile = liveFiles.find(f => f.name === 'firestore.rules');
+  const liveRulesFile = liveFiles.find(f => f.name === fileName);
   if (!liveRulesFile) {
-    throw new Error(`CRITICAL: 'firestore.rules' not found in live ruleset ${activeRulesetName}!`);
+    throw new Error(`CRITICAL: '${fileName}' not found in live ruleset ${activeRulesetName}!`);
   }
 
   const liveContent = liveRulesFile.content;
@@ -186,17 +179,18 @@ async function deployRules() {
 
   const matchesByteForByte = (liveContent === rulesContent);
   if (!matchesByteForByte) {
-    console.error('❌ CRITICAL ERROR: Live ruleset source does not byte-for-byte match the uploaded firestore.rules!');
+    console.error(`❌ CRITICAL ERROR: Live ruleset source does not byte-for-byte match the uploaded ${fileName}!`);
     console.error(`Expected SHA-256: ${rawSha256}`);
     console.error(`Live SHA-256:     ${liveSha256}`);
     console.error(`Expected Size:    ${byteSize} bytes`);
     console.error(`Live Size:        ${liveByteSize} bytes`);
-    throw new Error('Live source verification failed: uploaded rules and live Rules API source differ byte-for-byte.');
+    throw new Error(`Live source verification failed: uploaded rules and live Rules API source differ byte-for-byte for ${fileName}.`);
   }
 
-  console.log('✅ Byte-for-byte verification PASSED: Live ruleset strictly matches local file.\n');
+  console.log(`✅ Byte-for-byte verification PASSED: Live ${fileName} ruleset strictly matches local file.\n`);
 
   return {
+    target: targetType,
     rulesetName: releaseRes.data.rulesetName,
     updateTime: releaseRes.data.updateTime,
     commit: commitHash,
@@ -204,6 +198,35 @@ async function deployRules() {
     sha256: rawSha256,
     byteSize
   };
+}
+
+async function deployRules() {
+  const repoRoot = path.resolve(__dirname, '..');
+  const { expectedCommit, target } = parseArgs();
+
+  // Guard 1: Enforce expected git commit
+  const commitHash = verifyGitCommit(repoRoot, expectedCommit);
+
+  const keyPath = path.resolve(repoRoot, 'service-account-key.json');
+  if (!fs.existsSync(keyPath)) {
+    throw new Error('service-account-key.json not found!');
+  }
+
+  const auth = new GoogleAuth({
+    keyFile: keyPath,
+    scopes: [
+      'https://www.googleapis.com/auth/cloud-platform',
+      'https://www.googleapis.com/auth/firebase'
+    ]
+  });
+
+  const client = await auth.getClient();
+  const targets = target === 'all' ? ['firestore', 'storage'] : [target === 'storage' ? 'storage' : 'firestore'];
+  const results = [];
+  for (const t of targets) {
+    results.push(await deploySingleTarget(client, repoRoot, commitHash, t));
+  }
+  return results.length === 1 ? results[0] : results;
 }
 
 deployRules()

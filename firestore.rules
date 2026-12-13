@@ -777,6 +777,9 @@ service cloud.firestore {
                       && subcollection != 'usage_daily'
                       && subcollection != 'payment_submissions'
                       && subcollection != 'parent_payment_ratelimits'
+                      && subcollection != 'homework'
+                      && subcollection != 'homework_markers'
+                      && subcollection != 'whatsapp_homework_logs'
                       && !subcollection.matches('accounts_.*')
                       && !subcollection.matches('payroll_.*')
                       && (canAccessSchool(schoolId) || isSuperAdmin());
@@ -804,6 +807,9 @@ service cloud.firestore {
                       && subcollection != 'usage_daily'
                       && subcollection != 'payment_submissions'
                       && subcollection != 'parent_payment_ratelimits'
+                      && subcollection != 'homework'
+                      && subcollection != 'homework_markers'
+                      && subcollection != 'whatsapp_homework_logs'
                       && !subcollection.matches('accounts_.*')
                       && !subcollection.matches('payroll_.*')
                       && (isSchoolAdmin(schoolId) || isSuperAdmin());
@@ -910,6 +916,72 @@ service cloud.firestore {
     // ── Parent Payment Submission Rate Limits — Admin SDK ONLY ──────────────
     match /tenant_data/{schoolId}/parent_payment_ratelimits/{docId} {
       allow read, write: if false;
+    }
+
+    // ── v102 Homework Module — Feature-gated, Teacher mapping enforced, Admin full, Parent API-only ──
+    function isHomeworkEnabled(schoolId) {
+      return get(/databases/$(database)/documents/tenant_data/$(schoolId)).data.get('settings', {}).get('homeworkEnabled', false) == true;
+    }
+
+    function normHomeworkClassKey(d) {
+      return d.get('class', '').lower().trim().replace('^class\\s+', '').trim() + '::' + d.get('section', '').lower().trim();
+    }
+
+    function normHomeworkSubjectKey(d) {
+      return normHomeworkClassKey(d) + '::' + d.get('subjectName', '').lower().trim();
+    }
+
+    function isTeacherHomeworkAllowed(schoolId, d) {
+      let sa = get(/databases/$(database)/documents/school_access/$(request.auth.uid)).data;
+      let ck = normHomeworkClassKey(d);
+      let sk = normHomeworkSubjectKey(d);
+      return (ck in sa.get('homeworkClassTeacherKeys', []))
+          || (sk in sa.get('homeworkSubjectKeys', []));
+    }
+
+    function validHomeworkDoc() {
+      let d = request.resource.data;
+      return d.title is string && d.title.size() >= 1 && d.title.size() <= 160
+          && d.description is string && d.description.size() <= 2000
+          && d.class is string && d.class.size() >= 1
+          && d.section is string
+          && d.subjectName is string && d.subjectName.size() >= 1
+          && d.assignedDate is string && d.assignedDate.size() == 10
+          && d.dueDate is string && d.dueDate.size() == 10
+          && d.status in ['active', 'deleted']
+          && d.attachments is list && d.attachments.size() <= 3;
+    }
+
+    match /tenant_data/{schoolId}/homework/{hwId} {
+      allow read:   if isSuperAdmin() || ((isSchoolAdmin(schoolId) || isSchoolTeacher(schoolId)) && isHomeworkEnabled(schoolId));
+      allow create: if isHomeworkEnabled(schoolId) && validHomeworkDoc() && (
+                        isSchoolAdmin(schoolId) ||
+                        (isSchoolTeacher(schoolId) && isTeacherHomeworkAllowed(schoolId, request.resource.data))
+                      );
+      allow update: if isHomeworkEnabled(schoolId) && validHomeworkDoc() && (
+                        isSchoolAdmin(schoolId) ||
+                        (isSchoolTeacher(schoolId)
+                          && isTeacherHomeworkAllowed(schoolId, resource.data)
+                          && isTeacherHomeworkAllowed(schoolId, request.resource.data)
+                          && request.resource.data.class == resource.data.class
+                          && request.resource.data.section == resource.data.section
+                          && request.resource.data.subjectName == resource.data.subjectName)
+                      );
+      allow delete: if false;
+    }
+
+    match /tenant_data/{schoolId}/homework_markers/{markerId} {
+      allow read:   if isSuperAdmin() || ((isSchoolAdmin(schoolId) || isSchoolTeacher(schoolId)) && isHomeworkEnabled(schoolId));
+      allow create, update: if isHomeworkEnabled(schoolId) && (
+                        isSchoolAdmin(schoolId) ||
+                        (isSchoolTeacher(schoolId) && isTeacherHomeworkAllowed(schoolId, request.resource.data))
+                      );
+      allow delete: if false;
+    }
+
+    match /tenant_data/{schoolId}/whatsapp_homework_logs/{logId} {
+      allow read:  if isSchoolAdmin(schoolId) || isSuperAdmin();
+      allow write: if false;
     }
 
   }

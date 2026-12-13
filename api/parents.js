@@ -19,6 +19,7 @@ const { handleTimetable } = require('./_lib/parents/timetable');
 const { handleNotices } = require('./_lib/parents/notices');
 const { handleExamsList, handleExamResult } = require('./_lib/parents/exams');
 const { handleFees, handleSubmitPayment, handleAdminProofUrl } = require('./_lib/parents/fees');
+const { handleHomework } = require('./_lib/parents/homework');
 
 function applyCors(req, res) {
   const allowed = [
@@ -533,7 +534,8 @@ module.exports = async function handler(req, res) {
             reportCards: effReportCards,
             notices: effNotices,
             fees: effFees,
-            feePayment: effFeePayment
+            feePayment: effFeePayment,
+            homework: (settings.homeworkEnabled === true) && (configModules && configModules.homework !== undefined ? configModules.homework !== false : portalSettings.homework !== false)
           },
           students: []
         });
@@ -665,5 +667,9 @@ module.exports = async function handler(req, res) {
     return handleAdminProofUrl(req, res);
   }
 
-  return res.status(400).json({ error: 'Invalid action. Supported actions: send-otp, verify-otp, context, profile, attendance, timetable, notices, exams, exam-result, fees, submit-payment, admin-proof-url.' });
+  if (action === 'homework') {
+    return handleHomework(req, res);
+  }
+
+  return res.status(400).json({ error: 'Invalid action. Supported actions: send-otp, verify-otp, context, profile, attendance, timetable, notices, exams, exam-result, fees, submit-payment, admin-proof-url, homework.' });
 };

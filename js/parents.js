@@ -1,7 +1,7 @@
 /**
  * js/parents.js
  * Pitthu Parent Portal — Lightweight Client Controller
- * Version: v101.3
+ * Version: v102
  *
  * Handles:
  *   - Turnstile verification
@@ -169,6 +169,8 @@ const elements = {
 
   subviewFees: document.getElementById('subview-fees'),
   feesContentContainer: document.getElementById('fees-content-container'),
+  subviewHomework: document.getElementById('subview-homework'),
+  homeworkContentContainer: document.getElementById('homework-content-container'),
   modalReceiptOverlay: document.getElementById('modal-receipt-overlay'),
   modalReceiptBody: document.getElementById('modal-receipt-body'),
   btnCloseReceiptModal: document.getElementById('btn-close-receipt-modal'),
@@ -440,6 +442,40 @@ async function loadDashboardSummaries(student, school) {
         }
       } catch (_) {
         summaryEl.innerHTML = `<span style="color:var(--muted);opacity:0.7;">Fee summary unavailable</span>`;
+      }
+    })();
+  }
+
+  // 6. Homework Summary (today's count + unread "New" portal indicator)
+  if (toggles.homework === true) {
+    (async () => {
+      const summaryEl = document.getElementById('card-summary-homework');
+      if (!summaryEl) return;
+      try {
+        const hwData = await callParentApi('homework');
+        if (state.activeStudentId !== studentId) return;
+        const todayCount = Number(hwData.todayCount || 0);
+        const totalCount = Number(hwData.totalCount || 0);
+        let isNew = false;
+        if (hwData.latestPostedAt) {
+          try {
+            const seenKey = `pitthu_hw_seen_${state.activeSchoolId}_${studentId}`;
+            const lastSeen = localStorage.getItem(seenKey) || '';
+            isNew = String(hwData.latestPostedAt) > String(lastSeen);
+          } catch (_) {}
+        }
+        const newBadge = isNew
+          ? ` <span id="parent-hw-new-badge" class="badge badge-info" style="margin-left:6px;">New</span>`
+          : '';
+        if (todayCount > 0) {
+          summaryEl.innerHTML = `<span>Today: <strong style="color:var(--primary);">${todayCount} homework</strong>${newBadge}</span>`;
+        } else if (totalCount > 0) {
+          summaryEl.innerHTML = `<span>No homework today (${totalCount} in last 14 days)${newBadge}</span>`;
+        } else {
+          summaryEl.innerHTML = `<span style="color:var(--muted);">No homework in last 14 days</span>`;
+        }
+      } catch (_) {
+        summaryEl.innerHTML = `<span style="color:var(--muted);opacity:0.7;">Homework unavailable</span>`;
       }
     })();
   }
@@ -926,6 +962,13 @@ function renderStudentDashboard(school) {
       icon: 'account_balance_wallet',
       desc: 'View fee dues, payment history, receipts, and submit UPI payment proof.',
       active: toggles.fees === true
+    },
+    {
+      key: 'homework',
+      name: 'Homework',
+      icon: 'menu_book',
+      desc: 'Daily subject homework, due dates, and teacher attachments (last 14 days).',
+      active: toggles.homework === true
     }
   ];
 
@@ -987,7 +1030,8 @@ function openModuleView(moduleKey, forceReload = false) {
     elements.subviewTimetable,
     elements.subviewNotices,
     elements.subviewExams,
-    elements.subviewFees
+    elements.subviewFees,
+    elements.subviewHomework
   ].forEach(el => { if (el) el.classList.add('hidden'); });
 
   const titles = {
@@ -995,7 +1039,8 @@ function openModuleView(moduleKey, forceReload = false) {
     timetable: '🗓️ Class Timetable',
     notices: '📢 Notices & Circulars',
     exams: '📊 Examination Results',
-    fees: '💰 Fees & UPI Payments'
+    fees: '💰 Fees & UPI Payments',
+    homework: '📚 Daily Homework'
   };
   elements.subviewHeaderTitle.textContent = titles[moduleKey] || 'Module Details';
 
@@ -1014,6 +1059,9 @@ function openModuleView(moduleKey, forceReload = false) {
   } else if (moduleKey === 'fees') {
     if (elements.subviewFees) elements.subviewFees.classList.remove('hidden');
     loadFeesView(forceReload);
+  } else if (moduleKey === 'homework') {
+    if (elements.subviewHomework) elements.subviewHomework.classList.remove('hidden');
+    loadHomeworkView(forceReload);
   }
 }
 
@@ -1911,6 +1959,88 @@ function setupListeners() {
     }
   });
 }
+
+// --- SUBVIEW 6: Homework Loader (Read-Only) ---
+async function loadHomeworkView() {
+  const container = elements.homeworkContentContainer;
+  if (!container) return;
+  container.innerHTML = '<div class="state-container"><span class="material-icons-round">sync</span><h4>Loading Homework...</h4></div>';
+
+  try {
+    const data = await callParentApi('homework');
+    if (data.latestPostedAt && state.activeSchoolId && state.activeStudentId) {
+      try {
+        localStorage.setItem(`pitthu_hw_seen_${state.activeSchoolId}_${state.activeStudentId}`, String(data.latestPostedAt));
+      } catch (_) {}
+    }
+
+    const groups = Array.isArray(data.groups) ? data.groups : [];
+    if (groups.length === 0) {
+      container.innerHTML = `
+        <div class="state-container">
+          <span class="material-icons-round">menu_book</span>
+          <h4>No Homework Assigned</h4>
+          <p>No active homework has been posted for your child's class in the last 14 days.</p>
+        </div>
+      `;
+      return;
+    }
+
+    const todayStr = data.todayDate || new Date().toISOString().slice(0, 10);
+    const formatDateNice = (iso) => {
+      const p = String(iso || '').split('-');
+      return p.length === 3 ? `${p[2]}-${p[1]}-${p[0]}` : String(iso || '');
+    };
+
+    let html = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
+      <span class="badge badge-info">Showing today &amp; last 14 days (${Number(data.totalCount || 0)} total)</span>
+      <span class="badge badge-success">Today: ${Number(data.todayCount || 0)}</span>
+    </div>`;
+
+    groups.forEach(group => {
+      const dateLabel = group.date === todayStr ? `Today (${formatDateNice(group.date)})` : formatDateNice(group.date);
+      html += `<div style="margin-bottom:20px;">
+        <h4 style="font-size:0.95rem;font-weight:800;color:var(--ink);margin:0 0 10px 0;padding-bottom:6px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:6px;">
+          <span class="material-icons-round" style="font-size:18px;color:var(--primary);">calendar_today</span>
+          <span>${escapeHTML(dateLabel)}</span>
+        </h4>
+        <div style="display:flex;flex-direction:column;gap:12px;">`;
+
+      (group.items || []).forEach(hw => {
+        const isDueToday = hw.dueDate === todayStr;
+        const isOverdue = Boolean(hw.dueDate && hw.dueDate < todayStr);
+        const dueBadgeClass = isOverdue ? 'badge-danger' : (isDueToday ? 'badge-warning' : 'badge-success');
+        const duePrefix = isDueToday ? 'Due Today: ' : (isOverdue ? 'Due Date: ' : 'Due: ');
+        const atts = Array.isArray(hw.attachments) ? hw.attachments : [];
+
+        html += `<div class="card" style="padding:16px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <span class="badge badge-info">${escapeHTML(hw.subjectName || 'Subject')}</span>
+            <span class="badge ${dueBadgeClass}">${escapeHTML(duePrefix + formatDateNice(hw.dueDate))}</span>
+          </div>
+          <h4 style="font-size:1.02rem;font-weight:700;color:var(--ink);margin:0 0 6px 0;">${escapeHTML(hw.title || '')}</h4>
+          ${hw.description ? `<p style="font-size:0.88rem;color:var(--ink-secondary);line-height:1.5;white-space:pre-wrap;margin:0 0 8px 0;">${escapeHTML(hw.description)}</p>` : ''}
+          ${atts.length > 0 ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">
+            ${atts.map(att => {
+              const icon = att.type === 'application/pdf' ? 'picture_as_pdf' : 'image';
+              return att.url
+                ? `<a href="${escapeHTML(att.url)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="text-decoration:none;display:inline-flex;align-items:center;gap:5px;"><span class="material-icons-round" style="font-size:16px;">${icon}</span><span>${escapeHTML(att.name || 'Attachment')}</span></a>`
+                : `<span class="badge badge-secondary">${escapeHTML(att.name || 'Attachment')}</span>`;
+            }).join('')}
+          </div>` : ''}
+          ${hw.teacherName ? `<div style="margin-top:10px;font-size:0.76rem;color:var(--muted);">Assigned by: ${escapeHTML(hw.teacherName)}</div>` : ''}
+        </div>`;
+      });
+
+      html += `</div></div>`;
+    });
+
+    container.innerHTML = html;
+  } catch (err) {
+    container.innerHTML = `<div class="state-container"><span class="material-icons-round" style="color:var(--red);">error_outline</span><h4>Could not load homework</h4><p>${escapeHTML(err && err.message || 'Please try again later.')}</p></div>`;
+  }
+}
+window._pitthuLoadHomeworkView = loadHomeworkView;
 
 // --- Initialization ---
 document.addEventListener('DOMContentLoaded', () => {

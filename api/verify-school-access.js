@@ -364,9 +364,37 @@ module.exports = async function handler(req, res) {
       clientIp: clientIp
     };
     if (role === 'teacher' && authenticatedUser && authenticatedUser.id) {
+      const normClass = c => String(c || '').trim().toLowerCase().replace(/^class\s+/i, '').trim();
+      const normSec = s => String(s || '').trim().toLowerCase();
+      const normSub = s => String(s || '').trim().toLowerCase();
+      const ctKeys = new Set();
+      const subKeys = new Set();
+      (authenticatedUser.classTeacherOf || []).forEach(ct => {
+        if (ct && ct.class !== undefined) {
+          ctKeys.add(`${normClass(ct.class)}::${normSec(ct.section || '')}`);
+        }
+      });
+      const stList = Array.isArray(authenticatedUser.subjectTeacherOf) ? authenticatedUser.subjectTeacherOf : [];
+      stList.forEach(st => {
+        if (st && st.class !== undefined && st.subject) {
+          subKeys.add(`${normClass(st.class)}::${normSec(st.section || '')}::${normSub(st.subject)}`);
+        }
+      });
+      if (stList.length === 0 && Array.isArray(authenticatedUser.assignedClasses) && authenticatedUser.subject) {
+        const subs = String(authenticatedUser.subject).split(',').map(x => normSub(x)).filter(Boolean);
+        authenticatedUser.assignedClasses.forEach(ac => {
+          if (ac && ac.class !== undefined) {
+            subs.forEach(sb => subKeys.add(`${normClass(ac.class)}::${normSec(ac.section || '')}::${sb}`));
+          }
+        });
+      }
       schoolAccessPayload.teacherId = authenticatedUser.id;
+      schoolAccessPayload.homeworkClassTeacherKeys = Array.from(ctKeys);
+      schoolAccessPayload.homeworkSubjectKeys = Array.from(subKeys);
     } else {
       schoolAccessPayload.teacherId = admin.firestore.FieldValue.delete();
+      schoolAccessPayload.homeworkClassTeacherKeys = admin.firestore.FieldValue.delete();
+      schoolAccessPayload.homeworkSubjectKeys = admin.firestore.FieldValue.delete();
     }
     await db.collection('school_access').doc(uid).set(schoolAccessPayload, { merge: true });
 
