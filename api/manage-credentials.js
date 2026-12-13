@@ -183,16 +183,25 @@ module.exports = async function handler(req, res) {
         }
 
         const credSnap = await t.get(privateCredRef);
-        let credData = credSnap.exists ? credSnap.data() : { teachers: {} };
-        credData.adminPassword = passwordHash;
-        if (adminUsername && typeof adminUsername === 'string') {
-          credData.adminUsername = adminUsername.trim();
-        } else if (!credData.adminUsername) {
-          credData.adminUsername = (adminUsername && typeof adminUsername === 'string') ? adminUsername.trim() : (rootSettings.adminUsername || 'admin');
-        }
+        const existingCred = credSnap.exists ? (credSnap.data() || {}) : {};
+        const resolvedAdminUser = (adminUsername && typeof adminUsername === 'string')
+          ? adminUsername.trim()
+          : (existingCred.adminUsername || rootSettings.adminUsername || 'admin');
 
         t.update(schoolRef, updatePayload);
-        t.set(privateCredRef, credData, { merge: true });
+        if (credSnap.exists) {
+          t.update(
+            privateCredRef,
+            new admin.firestore.FieldPath('adminPassword'), passwordHash,
+            new admin.firestore.FieldPath('adminUsername'), resolvedAdminUser
+          );
+        } else {
+          t.set(privateCredRef, {
+            teachers: {},
+            adminPassword: passwordHash,
+            adminUsername: resolvedAdminUser
+          });
+        }
       });
 
       return res.status(200).json({ success: true, message: 'Admin credentials updated successfully.' });
@@ -228,18 +237,19 @@ module.exports = async function handler(req, res) {
         teachers[teacherIdx] = targetTeacher;
 
         const credSnap = await t.get(privateCredRef);
-        let credData = credSnap.exists ? credSnap.data() : { teachers: {} };
-        if (!credData.teachers) credData.teachers = {};
-
         const usernameVal = (targetTeacher.email || targetTeacher.username || teacherId).trim().toLowerCase();
-        credData.teachers[teacherId] = {
+        const teacherEntry = {
           username: usernameVal,
           email: (targetTeacher.email || '').trim().toLowerCase(),
           passwordHash: passwordHash
         };
 
         t.update(schoolRef, { teachers: teachers });
-        t.set(privateCredRef, credData, { merge: true });
+        if (credSnap.exists) {
+          t.update(privateCredRef, new admin.firestore.FieldPath('teachers', teacherId), teacherEntry);
+        } else {
+          t.set(privateCredRef, { teachers: { [teacherId]: teacherEntry } });
+        }
       });
 
       return res.status(200).json({ success: true, message: 'Teacher password updated successfully.' });
@@ -289,17 +299,18 @@ module.exports = async function handler(req, res) {
         teachers.push(newTeacherRecord);
 
         const credSnap = await t.get(privateCredRef);
-        let credData = credSnap.exists ? credSnap.data() : { teachers: {} };
-        if (!credData.teachers) credData.teachers = {};
-
-        credData.teachers[createdTeacherId] = {
+        const createdEntry = {
           username: normalizedEmail,
           email: normalizedEmail,
           passwordHash: passwordHash
         };
 
         t.update(schoolRef, { teachers: teachers });
-        t.set(privateCredRef, credData, { merge: true });
+        if (credSnap.exists) {
+          t.update(privateCredRef, new admin.firestore.FieldPath('teachers', createdTeacherId), createdEntry);
+        } else {
+          t.set(privateCredRef, { teachers: { [createdTeacherId]: createdEntry } });
+        }
       });
 
       return res.status(200).json({
@@ -350,17 +361,16 @@ module.exports = async function handler(req, res) {
           trash.push(trashItem);
         }
 
-        // Manage private/credentials: move hash from credData.teachers to credData.deletedTeachers
+        // Manage private/credentials: field-level move of hash from teachers[id] to deletedTeachers[id]
         const credSnap = await t.get(privateCredRef);
-        let credData = credSnap.exists ? credSnap.data() : { teachers: {} };
-        if (!credData.teachers) credData.teachers = {};
-        if (!credData.deletedTeachers) credData.deletedTeachers = {};
+        const credData = credSnap.exists ? (credSnap.data() || {}) : {};
+        const credTeachers = credData.teachers && typeof credData.teachers === 'object' ? credData.teachers : {};
 
-        if (credData.teachers[teacherId]) {
-          credData.deletedTeachers[teacherId] = Object.assign({}, credData.teachers[teacherId]);
-          delete credData.teachers[teacherId];
+        let deletedEntry = null;
+        if (credTeachers[teacherId]) {
+          deletedEntry = Object.assign({}, credTeachers[teacherId]);
         } else if (targetTeacher.password) {
-          credData.deletedTeachers[teacherId] = {
+          deletedEntry = {
             username: (targetTeacher.email || targetTeacher.username || teacherId).trim().toLowerCase(),
             email: (targetTeacher.email || '').trim().toLowerCase(),
             passwordHash: targetTeacher.password
@@ -368,7 +378,21 @@ module.exports = async function handler(req, res) {
         }
 
         t.update(schoolRef, { teachers: teachers, trash: trash });
-        t.set(privateCredRef, credData);
+        if (credSnap.exists) {
+          const updateArgs = [
+            new admin.firestore.FieldPath('teachers', teacherId),
+            admin.firestore.FieldValue.delete()
+          ];
+          if (deletedEntry) {
+            updateArgs.push(new admin.firestore.FieldPath('deletedTeachers', teacherId), deletedEntry);
+          }
+          t.update(privateCredRef, ...updateArgs);
+        } else {
+          t.set(privateCredRef, {
+            teachers: {},
+            deletedTeachers: deletedEntry ? { [teacherId]: deletedEntry } : {}
+          });
+        }
       });
 
       // Revoke existing school_access sessions for this teacher immediately
@@ -418,17 +442,17 @@ module.exports = async function handler(req, res) {
           trash.splice(trashIdx, 1);
         }
 
-        // Manage private/credentials: restore from deletedTeachers
+        // Manage private/credentials: field-level restore from deletedTeachers[id] to teachers[id]
         const credSnap = await t.get(privateCredRef);
-        let credData = credSnap.exists ? credSnap.data() : { teachers: {} };
-        if (!credData.teachers) credData.teachers = {};
-        if (!credData.deletedTeachers) credData.deletedTeachers = {};
+        const credData = credSnap.exists ? (credSnap.data() || {}) : {};
+        const credTeachers = credData.teachers && typeof credData.teachers === 'object' ? credData.teachers : {};
+        const credDeleted = credData.deletedTeachers && typeof credData.deletedTeachers === 'object' ? credData.deletedTeachers : {};
 
+        let restoredEntry = null;
         let passwordHash = null;
-        if (credData.deletedTeachers[teacherId]) {
-          credData.teachers[teacherId] = Object.assign({}, credData.deletedTeachers[teacherId]);
-          passwordHash = credData.deletedTeachers[teacherId].passwordHash;
-          delete credData.deletedTeachers[teacherId];
+        if (credDeleted[teacherId]) {
+          restoredEntry = Object.assign({}, credDeleted[teacherId]);
+          passwordHash = credDeleted[teacherId].passwordHash;
         }
 
         if (!restoredTeacherData) {
@@ -436,9 +460,10 @@ module.exports = async function handler(req, res) {
           if (existingInTeachers) {
             return;
           }
+          const activeOrRestoredCred = restoredEntry || credTeachers[teacherId] || null;
           restoredTeacherData = {
             id: teacherId,
-            email: credData.teachers[teacherId] ? credData.teachers[teacherId].email : '',
+            email: activeOrRestoredCred ? activeOrRestoredCred.email : '',
             status: 'Active'
           };
         }
@@ -462,7 +487,21 @@ module.exports = async function handler(req, res) {
         }
 
         t.update(schoolRef, { teachers: teachers, trash: trash });
-        t.set(privateCredRef, credData);
+        if (credSnap.exists) {
+          const updateArgs = [
+            new admin.firestore.FieldPath('deletedTeachers', teacherId),
+            admin.firestore.FieldValue.delete()
+          ];
+          if (restoredEntry) {
+            updateArgs.push(new admin.firestore.FieldPath('teachers', teacherId), restoredEntry);
+          }
+          t.update(privateCredRef, ...updateArgs);
+        } else {
+          t.set(privateCredRef, {
+            teachers: restoredEntry ? { [teacherId]: restoredEntry } : {},
+            deletedTeachers: {}
+          });
+        }
       });
 
       return res.status(200).json({
@@ -572,8 +611,7 @@ module.exports = async function handler(req, res) {
           const isIsolated = !!(rootData.settings && rootData.settings.credentialsIsolated === true);
 
           const credSnap = await t.get(privateCredRef);
-          let credData = credSnap.exists ? credSnap.data() : { teachers: {} };
-          if (!credData.teachers) credData.teachers = {};
+          const createdCredEntries = [];
 
           const existingEmails = new Set();
           const existingPhones = new Set();
@@ -608,11 +646,14 @@ module.exports = async function handler(req, res) {
             teachers.push(rec);
             addedCount++;
 
-            credData.teachers[rec.id] = {
-              username: item.normEmail,
-              email: item.normEmail,
-              passwordHash: item.passwordHash
-            };
+            createdCredEntries.push([
+              rec.id,
+              {
+                username: item.normEmail,
+                email: item.normEmail,
+                passwordHash: item.passwordHash
+              }
+            ]);
 
             const clientRec = Object.assign({}, item.record);
             if (isIsolated) clientRec.password = 'PROTECTED';
@@ -629,7 +670,19 @@ module.exports = async function handler(req, res) {
 
           if (addedCount > 0) {
             t.update(schoolRef, { teachers: teachers });
-            t.set(privateCredRef, credData, { merge: true });
+            if (credSnap.exists) {
+              const updateArgs = [];
+              for (const [tid, entry] of createdCredEntries) {
+                updateArgs.push(new admin.firestore.FieldPath('teachers', tid), entry);
+              }
+              t.update(privateCredRef, ...updateArgs);
+            } else {
+              const teachersSeed = {};
+              for (const [tid, entry] of createdCredEntries) {
+                teachersSeed[tid] = entry;
+              }
+              t.set(privateCredRef, { teachers: teachersSeed });
+            }
           }
         });
       }

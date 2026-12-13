@@ -365,8 +365,10 @@ module.exports = async function handler(req, res) {
     };
     if (role === 'teacher' && authenticatedUser && authenticatedUser.id) {
       schoolAccessPayload.teacherId = authenticatedUser.id;
+    } else {
+      schoolAccessPayload.teacherId = admin.firestore.FieldValue.delete();
     }
-    await db.collection('school_access').doc(uid).set(schoolAccessPayload);
+    await db.collection('school_access').doc(uid).set(schoolAccessPayload, { merge: true });
 
     return res.status(200).json({
       success: true,

@@ -289,6 +289,73 @@ async function mintIdToken(uid, email) {
       await assertFails(t2Ctx.firestore().doc(`tenant_data/${SCHOOL_ID}`).get());
     });
 
+    await test('1.5: Field-level delete/restore preserves admin hash, 9 other teachers, unknown keys, and handles special-char IDs (deep-diff)', async () => {
+      const DIFF_ID = 'v1012_diff_school';
+      const DIFF_ADMIN_UID = 'v1012_diff_admin_uid';
+      const diffAdminToken = await mintIdToken(DIFF_ADMIN_UID, 'diffadmin@v1012.test');
+      await db.doc(`school_access/${DIFF_ADMIN_UID}`).set({ schoolId: DIFF_ID, role: 'admin' });
+
+      const specialId = 'tch.dot+10_sp';
+      const tenTeachers = [];
+      const credTeachers = {};
+      for (let i = 1; i <= 10; i++) {
+        const tid = (i === 10) ? specialId : `tch_num_${i}`;
+        const email = `t${i}@diff1012.test`;
+        tenTeachers.push({ id: tid, firstName: 'T' + i, lastName: 'User', email, status: 'Active' });
+        credTeachers[tid] = { username: email, email, passwordHash: bcrypt.hashSync(`Pass${i}@1012`, 8) };
+      }
+
+      const initialCredDoc = {
+        adminUsername: 'diffadmin',
+        adminPassword: adminHash,
+        teachers: credTeachers,
+        deletedTeachers: { legacy_deleted_kept: { username: 'old@diff.test', email: 'old@diff.test', passwordHash: 'oldhash' } },
+        customAuditNote: 'preserve-me-v1013',
+        nestedUnknown: { rotatedAt: '2026-12-01', nestedArray: [1, 2, 3] }
+      };
+
+      await db.doc(`tenant_data/${DIFF_ID}`).set({
+        settings: { schoolName: 'Diff School', credentialsIsolated: true },
+        teachers: tenTeachers,
+        trash: []
+      });
+      await db.doc(`tenant_data/${DIFF_ID}/private/credentials`).set(JSON.parse(JSON.stringify(initialCredDoc)));
+
+      const beforeSnap = (await db.doc(`tenant_data/${DIFF_ID}/private/credentials`).get()).data();
+
+      // Delete special-char teacher #10
+      const dRes = await fetch(`http://localhost:${TEST_PORT}/api/manage-credentials`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: diffAdminToken, schoolId: DIFF_ID, action: 'delete-teacher', teacherId: specialId })
+      });
+      assert.strictEqual(dRes.status, 200);
+
+      const afterDeleteSnap = (await db.doc(`tenant_data/${DIFF_ID}/private/credentials`).get()).data();
+      // Deep-diff: ONLY teachers[specialId] removed and deletedTeachers[specialId] added
+      assert.strictEqual(afterDeleteSnap.adminUsername, beforeSnap.adminUsername);
+      assert.strictEqual(afterDeleteSnap.adminPassword, beforeSnap.adminPassword);
+      assert.strictEqual(afterDeleteSnap.customAuditNote, beforeSnap.customAuditNote);
+      assert.deepStrictEqual(afterDeleteSnap.nestedUnknown, beforeSnap.nestedUnknown);
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(afterDeleteSnap.teachers, specialId), false);
+      assert.deepStrictEqual(afterDeleteSnap.deletedTeachers[specialId], beforeSnap.teachers[specialId]);
+      assert.deepStrictEqual(afterDeleteSnap.deletedTeachers.legacy_deleted_kept, beforeSnap.deletedTeachers.legacy_deleted_kept);
+      for (let i = 1; i <= 9; i++) {
+        assert.deepStrictEqual(afterDeleteSnap.teachers[`tch_num_${i}`], beforeSnap.teachers[`tch_num_${i}`]);
+      }
+
+      // Restore special-char teacher #10
+      const rRes = await fetch(`http://localhost:${TEST_PORT}/api/manage-credentials`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: diffAdminToken, schoolId: DIFF_ID, action: 'restore-teacher', teacherId: specialId })
+      });
+      assert.strictEqual(rRes.status, 200);
+
+      const afterRestoreSnap = (await db.doc(`tenant_data/${DIFF_ID}/private/credentials`).get()).data();
+      assert.deepStrictEqual(afterRestoreSnap, beforeSnap, 'Deep-diff after delete+restore must restore exact original private/credentials state');
+    });
+
     console.log('\n=== PART 2: Printables Logo Fallback Without Legacy logoUrl / schoolLogo ===');
 
     await test('2.1: Report Card (V1 & V2), Fee Receipt, Statement, ID Card & Certificates render logoStorageUrl when legacy logoUrl is removed', async () => {

@@ -2907,7 +2907,7 @@ window.saAuth = auth;
 
         saveData(data);
         try {
-            await setDoc(doc(db, 'schools', schoolId), school);
+            await updateDoc(doc(db, 'schools', schoolId), { status: school.status });
             await setDoc(doc(db, 'sa_data', 'audit_logs'), { logs: data.audit_logs });
         } catch (e) {
             console.error('Failed to save archive state to Firestore:', e);
@@ -2950,7 +2950,7 @@ window.saAuth = auth;
 
         saveData(data);
         try {
-            await setDoc(doc(db, 'schools', schoolId), school);
+            await updateDoc(doc(db, 'schools', schoolId), { status: school.status });
             await setDoc(doc(db, 'sa_data', 'audit_logs'), { logs: data.audit_logs });
         } catch (e) {
             console.error('Failed to save restore state to Firestore:', e);
@@ -4019,7 +4019,7 @@ window.saAuth = auth;
                     school.settings.classes = tenantData.settings.classes;
                     school.settings.sections = tenantData.settings.sections;
                     school.settings.feeStructure = tenantData.settings.feeStructure;
-                    await setDoc(doc(db, 'schools', schoolId), school);
+                    await setDoc(doc(db, 'schools', schoolId), school, { merge: true });
                 }
 
                 // Persist recovery trash and audit log
@@ -4711,7 +4711,7 @@ window.saAuth = auth;
             saveData(data);
             try {
                 // Save to metadata collection
-                await setDoc(doc(db, 'schools', schoolId), data.schools[idx]);
+                await setDoc(doc(db, 'schools', schoolId), data.schools[idx], { merge: true });
                 
                 // Fetch existing tenant data
                 const tenantRef = doc(db, 'tenant_data', schoolId);
@@ -5019,7 +5019,7 @@ window.saAuth = auth;
 
         saveData(data);
         try {
-            await setDoc(doc(db, 'schools', schoolId), school);
+            await updateDoc(doc(db, 'schools', schoolId), { status: school.status });
         } catch(e) {
             console.error('Failed to toggle school status in Firestore:', e);
         }
