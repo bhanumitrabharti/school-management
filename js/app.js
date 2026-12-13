@@ -141,7 +141,7 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v101';
+window.APP_VERSION = window.APP_VERSION || 'v101.1';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
@@ -207,7 +207,14 @@ function _endPendingWrite() {
         var curDb = getLiveDb();
         if (curDb && !isDbTerminated(curDb)) {
           Promise.resolve(waitForPendingWrites(curDb))
-            .then(function() { if (window.SchoolApp && typeof window.SchoolApp.updateSyncStatusUI === 'function') window.SchoolApp.updateSyncStatusUI(); })
+            .then(function() {
+              if (window.SchoolApp) {
+                if (window.SchoolApp._pendingWriteOps === 0 && window.SchoolApp._pendingDocPaths) {
+                  window.SchoolApp._pendingDocPaths.clear();
+                }
+                if (typeof window.SchoolApp.updateSyncStatusUI === 'function') window.SchoolApp.updateSyncStatusUI();
+              }
+            })
             .catch(function() {});
         }
       }
@@ -813,7 +820,7 @@ window.SchoolApp = {
       var payload = {
         schoolId: String(sid).slice(0, 64),
         role: String(role).slice(0, 16),
-        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v101').slice(0, 24),
+        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v101.1').slice(0, 24),
         stage: String(stage || 'unknown').slice(0, 40),
         errorCode: String(errorCode || 'unknown').slice(0, 80),
         userAgentFamily: this.getUserAgentFamily()
@@ -1364,6 +1371,11 @@ window.SchoolApp = {
     this._lastServerStudentsMap = null;
     this._subcollectionEverLoaded = false;
     this._frozenRootStudents = null;
+    if (this._pendingDocPaths && typeof this._pendingDocPaths.clear === 'function') {
+      this._pendingDocPaths.clear();
+    }
+    this._pendingWriteOps = 0;
+    this._pendingSaveCount = 0;
 
     // 4. Purge local tenant storage caches to prevent cross-school contamination
     try {
@@ -1662,7 +1674,7 @@ window.SchoolApp = {
     var firstLoad = true;
     var seenPendingIds = new Set();
 
-    this._paymentSubmissionsUnsubscribe = window.firestore.onSnapshot(collRef, function(snap) {
+    this._paymentSubmissionsUnsubscribe = window.firestore.onSnapshot(collRef, { includeMetadataChanges: true }, function(snap) {
       if (!self.store) self.store = {};
       var items = [];
       var newPendingCount = 0;
@@ -1784,7 +1796,7 @@ window.SchoolApp = {
 
     try {
       var collRef = window.firestore.collection((window.SchoolApp && typeof window.SchoolApp.getDb === 'function' ? window.SchoolApp.getDb() : window.db), 'tenant_data', schoolId, 'students');
-      this._studentsSubcollectionUnsubscribe = window.firestore.onSnapshot(collRef, function(snap) {
+      this._studentsSubcollectionUnsubscribe = window.firestore.onSnapshot(collRef, { includeMetadataChanges: true }, function(snap) {
         if (!snap) return;
         self._studentsSubcollectionErrorCount = 0;
         self._studentsSubcollectionErrored = false;
@@ -6243,9 +6255,33 @@ window.SchoolApp = {
 
     // Unsynced-changes guard BEFORE tearing down listeners: block logout while pending writes exist unless forced
     if (!force && typeof this.hasUnsyncedWrites === 'function' && this.hasUnsyncedWrites()) {
-      console.warn('[Logout] Blocked logout while unsynced writes are pending.');
-      this.showToast('Some changes are not synced yet — connect to internet before logging out', 'warning');
-      return false;
+      var isOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+      if (!isOffline) {
+        try {
+          var liveDbPreFlush = (typeof this.getDb === 'function') ? this.getDb() : window.db;
+          if (liveDbPreFlush && typeof waitForPendingWrites === 'function') {
+            await Promise.race([
+              waitForPendingWrites(liveDbPreFlush),
+              new Promise(function(resolve) { setTimeout(resolve, flushTimeout); })
+            ]);
+          }
+        } catch (flushPreErr) {
+          console.warn('[Logout] Pre-logout waitForPendingWrites warning:', flushPreErr);
+        }
+        if ((this._pendingWriteOps || 0) === 0 && (this._pendingSaveCount || 0) === 0 && this._pendingDocPaths) {
+          this._pendingDocPaths.clear();
+        }
+        if (typeof this.updateSyncStatusUI === 'function') this.updateSyncStatusUI();
+      }
+      if (this.hasUnsyncedWrites()) {
+        console.warn('[Logout] Blocked logout while unsynced writes are pending.');
+        try {
+          var appEl = document.getElementById('app-layout');
+          if (appEl) appEl.classList.remove('hidden');
+        } catch (_) {}
+        this.showToast('Some changes are not synced yet — connect to internet before logging out', 'warning');
+        return false;
+      }
     }
 
     this._isLoggingOut = true;

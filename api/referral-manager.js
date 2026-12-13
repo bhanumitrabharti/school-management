@@ -81,11 +81,18 @@ module.exports = async function handler(req, res) {
 
       const rawType = String(req.body.type || 'employee').trim().toLowerCase();
       const recType = rawType === 'partner' ? 'partner' : 'employee';
-      const code = (req.body.code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const rawCode = (req.body.code || '').trim().toUpperCase();
+      const code = recType === 'partner'
+        ? rawCode.replace(/[^A-Z0-9]/g, '')
+        : rawCode.replace(/[^A-Z0-9_-]/g, '');
       const notes = (req.body.notes || '').trim();
 
-      if (!code || code.length < 3 || code.length > 12) {
-        return res.status(400).json({ error: 'Referral code must be 3 to 12 alphanumeric characters (A-Z, 0-9).' });
+      if (recType === 'partner') {
+        if (!code || code.length < 3 || code.length > 12) {
+          return res.status(400).json({ error: 'Partner code must be 3 to 12 alphanumeric characters (A-Z, 0-9).' });
+        }
+      } else if (!code || code.length < 3 || code.length > 24) {
+        return res.status(400).json({ error: 'Referral code must be 3 to 24 characters (A-Z, 0-9, _, -).' });
       }
 
       const existingDoc = await db.collection('referral_codes').doc(code).get();

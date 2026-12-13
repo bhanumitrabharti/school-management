@@ -176,7 +176,8 @@ async function runHotfixTests() {
       capturedConsoleErrors.push(err.message);
     });
 
-    const TARGET_URL = `http://localhost:${TEST_PORT}/?test_subdomain=dummy-test&emulator_port=8085`;
+    const authPortParam = process.env.FIREBASE_AUTH_EMULATOR_HOST ? `&auth_emulator_port=${process.env.FIREBASE_AUTH_EMULATOR_HOST.split(':').pop()}` : '';
+    const TARGET_URL = `http://localhost:${TEST_PORT}/?test_subdomain=dummy-test&emulator_port=8085${authPortParam}`;
     console.log(`\nNavigating to ${TARGET_URL}...`);
     await page.goto(TARGET_URL, { waitUntil: 'load', timeout: 30000 });
 

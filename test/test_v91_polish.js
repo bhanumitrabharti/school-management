@@ -206,7 +206,8 @@ async function seedTenant() {
     const page = await context.newPage();
     page.on('dialog', d => d.accept());
 
-    await page.goto(`http://localhost:${TEST_PORT}/index.html?test_subdomain=v91-test&emulator_port=8085`, { waitUntil: 'load', timeout: 30000 });
+    const authPortParam = process.env.FIREBASE_AUTH_EMULATOR_HOST ? `&auth_emulator_port=${process.env.FIREBASE_AUTH_EMULATOR_HOST.split(':').pop()}` : '';
+    await page.goto(`http://localhost:${TEST_PORT}/index.html?test_subdomain=v91-test&emulator_port=8085${authPortParam}`, { waitUntil: 'load', timeout: 30000 });
     await page.waitForFunction(() => {
       const btn = document.getElementById('login-submit-btn');
       return btn && !btn.disabled && window.SchoolApp && window.SchoolApp.modules && window.SchoolApp.modules.fees && window.AccountsModule;

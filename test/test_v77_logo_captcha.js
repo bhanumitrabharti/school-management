@@ -173,7 +173,8 @@ async function runAllTests() {
     const page = await context.newPage();
 
     // Navigate to local app
-    await page.goto(`http://localhost:${TEST_PORT}/index.html?test_subdomain=v77-test&emulator_port=8085`, { waitUntil: 'load', timeout: 30000 });
+    const authPortParam = process.env.FIREBASE_AUTH_EMULATOR_HOST ? `&auth_emulator_port=${process.env.FIREBASE_AUTH_EMULATOR_HOST.split(':').pop()}` : '';
+    await page.goto(`http://localhost:${TEST_PORT}/index.html?test_subdomain=v77-test&emulator_port=8085${authPortParam}`, { waitUntil: 'load', timeout: 30000 });
 
     // Wait for SchoolApp and login page readiness
     await page.waitForFunction(() => {
