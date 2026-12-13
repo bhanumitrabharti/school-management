@@ -229,15 +229,46 @@ module.exports = async function handler(req, res) {
     }
   } else if (role === 'teacher') {
     const teachersList = Array.isArray(tenantData.teachers) ? tenantData.teachers : [];
+    const trashList = Array.isArray(tenantData.trash) ? tenantData.trash : [];
     const normalizedInput = usernameOrEmail.toLowerCase();
-    
+
     // AuthUtils matching: t.email === usernameOrEmail
-    const teacher = teachersList.find(t => (t.email || '').trim().toLowerCase() === normalizedInput);
+    const teacher = teachersList.find(t => t && (t.email || '').trim().toLowerCase() === normalizedInput);
+
+    // Check Recycle Bin (root trash + private/credentials.deletedTeachers + subcollection trash on miss)
+    let inTrashOrDeleted = trashList.some(item =>
+      item && item.type === 'teacher' && item.data &&
+      ((item.data.email || '').trim().toLowerCase() === normalizedInput)
+    );
+    if (!inTrashOrDeleted && credData && credData.deletedTeachers) {
+      inTrashOrDeleted = Object.keys(credData.deletedTeachers).some(k => {
+        const entry = credData.deletedTeachers[k];
+        return entry && (
+          (entry.email && entry.email.trim().toLowerCase() === normalizedInput) ||
+          (entry.username && entry.username.trim().toLowerCase() === normalizedInput)
+        );
+      });
+    }
+    if (!teacher && !inTrashOrDeleted) {
+      try {
+        const subTrashSnap = await db.collection('tenant_data').doc(schoolId).collection('trash')
+          .where('type', '==', 'teacher').get();
+        subTrashSnap.forEach(docSnap => {
+          const item = docSnap.data() || {};
+          if (item.data && (item.data.email || '').trim().toLowerCase() === normalizedInput) {
+            inTrashOrDeleted = true;
+          }
+        });
+      } catch (_) {}
+    }
+
+    if (inTrashOrDeleted || (teacher && (String(teacher.status || 'Active').trim().toLowerCase() !== 'active' || teacher.inTrash === true))) {
+      // Reject immediately before password comparison (never hint whether password was right)
+      return res.status(403).json({ error: 'This account is inactive. Contact the school admin.' });
+    }
 
     if (!teacher) {
       authMessage = 'No teacher found with this email.';
-    } else if (teacher.status !== 'Active') {
-      authMessage = 'Teacher account is paused or inactive.';
     } else {
       let teacherPassStored = teacher.password;
       // Phase 1a: Use private/credentials if isolated and available

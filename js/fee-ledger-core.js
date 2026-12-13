@@ -586,7 +586,7 @@
     var schoolAddress = settings.address || schoolInfo.address || '';
     var schoolPhone = settings.phone || schoolInfo.phone || '';
     var schoolEmail = settings.email || schoolInfo.email || '';
-    var logoUrl = settings.logoStorageUrl || settings.logoUrl || settings.schoolLogo || schoolInfo.logoStorageUrl || schoolInfo.logoUrl || '';
+    var logoUrl = (typeof window !== 'undefined' && window.SchoolApp && typeof window.SchoolApp.getLogoUrl === 'function') ? window.SchoolApp.getLogoUrl(settings) : (settings.logoStorageUrl || settings.logoUrl || settings.schoolLogo || schoolInfo.logoStorageUrl || schoolInfo.logoUrl || schoolInfo.schoolLogo || '');
     var sigUrl = settings.principalSignatureStorageUrl || settings.signatureStorageUrl || settings.signatureUrl || settings.principalSignatureUrl || schoolInfo.principalSignatureStorageUrl || schoolInfo.signatureUrl || '';
     var primaryColor = (settings.branding && settings.branding.primaryColor) || '#1E3A8A';
 

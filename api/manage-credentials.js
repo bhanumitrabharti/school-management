@@ -368,11 +368,32 @@ module.exports = async function handler(req, res) {
         }
 
         t.update(schoolRef, { teachers: teachers, trash: trash });
-        t.set(privateCredRef, credData, { merge: true });
+        t.set(privateCredRef, credData);
       });
+
+      // Revoke existing school_access sessions for this teacher immediately
+      let revokedCount = 0;
+      try {
+        const accessSnap = await db.collection('school_access')
+          .where('schoolId', '==', schoolId)
+          .where('role', '==', 'teacher')
+          .where('teacherId', '==', teacherId)
+          .get();
+        if (!accessSnap.empty) {
+          const batch = db.batch();
+          accessSnap.forEach(docSnap => {
+            batch.delete(docSnap.ref);
+            revokedCount++;
+          });
+          await batch.commit();
+        }
+      } catch (revErr) {
+        console.warn('[manage-credentials] delete-teacher revoke warning:', revErr.message);
+      }
 
       return res.status(200).json({
         success: true,
+        revokedCount: revokedCount,
         message: 'Teacher deleted and moved to trash.'
       });
 
@@ -426,6 +447,7 @@ module.exports = async function handler(req, res) {
         const finalTeacherRecord = Object.assign({}, restoredTeacherData, {
           id: teacherId
         });
+        delete finalTeacherRecord.inTrash;
         if (rootData.settings && rootData.settings.credentialsIsolated === true) {
           delete finalTeacherRecord.password;
         } else {
@@ -440,13 +462,34 @@ module.exports = async function handler(req, res) {
         }
 
         t.update(schoolRef, { teachers: teachers, trash: trash });
-        t.set(privateCredRef, credData, { merge: true });
+        t.set(privateCredRef, credData);
       });
 
       return res.status(200).json({
         success: true,
         message: 'Teacher restored successfully with original credentials.'
       });
+
+    } else if (action === 'revoke-teacher-access') {
+      const { teacherId } = body;
+      if (!teacherId || typeof teacherId !== 'string') {
+        return res.status(400).json({ error: 'teacherId is required.' });
+      }
+      const accessSnap = await db.collection('school_access')
+        .where('schoolId', '==', schoolId)
+        .where('role', '==', 'teacher')
+        .where('teacherId', '==', teacherId)
+        .get();
+      let revokedCount = 0;
+      if (!accessSnap.empty) {
+        const batch = db.batch();
+        accessSnap.forEach(docSnap => {
+          batch.delete(docSnap.ref);
+          revokedCount++;
+        });
+        await batch.commit();
+      }
+      return res.status(200).json({ success: true, revokedCount: revokedCount });
 
     } else if (action === 'bulk-add-teachers') {
       if (isSuperAdmin || body.isImpersonating === true) {

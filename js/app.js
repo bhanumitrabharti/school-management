@@ -141,7 +141,7 @@ if (authEmulatorPort) {
   }
 }
 export const auth = authInst;
-window.APP_VERSION = window.APP_VERSION || 'v101.1';
+window.APP_VERSION = window.APP_VERSION || 'v101.2';
 if (typeof window.updateVersionUI === 'function') {
   window.updateVersionUI(window.APP_VERSION);
 }
@@ -820,7 +820,7 @@ window.SchoolApp = {
       var payload = {
         schoolId: String(sid).slice(0, 64),
         role: String(role).slice(0, 16),
-        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v101.1').slice(0, 24),
+        appVersion: String((typeof window !== 'undefined' && window.APP_VERSION) || 'v101.2').slice(0, 24),
         stage: String(stage || 'unknown').slice(0, 40),
         errorCode: String(errorCode || 'unknown').slice(0, 80),
         userAgentFamily: this.getUserAgentFamily()
@@ -4832,6 +4832,7 @@ window.SchoolApp = {
             self.store.settings.schoolInfo = {
               name: self.store.settings.schoolName || '',
               tagline: '',
+              logoStorageUrl: self.store.settings.logoStorageUrl || '',
               logoUrl: self.store.settings.logoUrl || '',
               phone: self.store.settings.phone || '',
               email: self.store.settings.email || '',
@@ -4864,6 +4865,7 @@ window.SchoolApp = {
               if (!s.address && si.address) s.address = si.address;
               if (!s.affiliation && si.affiliation) s.affiliation = si.affiliation;
               if (!s.udiseCode && si.udiseCode) s.udiseCode = si.udiseCode;
+              if (!s.logoStorageUrl && si.logoStorageUrl) s.logoStorageUrl = si.logoStorageUrl;
               if (!s.logoUrl && si.logoUrl) s.logoUrl = si.logoUrl;
             }
           })();

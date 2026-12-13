@@ -1039,7 +1039,7 @@
 
     var settings = SchoolApp.store.settings || {};
     var info = settings.schoolInfo || {};
-    var logoUrl = (window.SchoolApp && typeof window.SchoolApp.getLogoUrl === 'function') ? window.SchoolApp.getLogoUrl(settings) : '';
+    var logoUrl = (window.SchoolApp && typeof window.SchoolApp.getLogoUrl === 'function') ? window.SchoolApp.getLogoUrl(settings) : (settings.logoStorageUrl || settings.logoUrl || settings.schoolLogo || (info && (info.logoStorageUrl || info.logoUrl || info.schoolLogo)) || '');
     if (!logoUrl) {
       logoUrl = new URL('school-logo-updated.jpg', window.location.href).href + '?t=' + new Date().getTime();
     }
@@ -2176,6 +2176,7 @@
     var schoolPhone = schoolInfo.phone || settings.phone || schoolInfo.contact || '';
     var schoolEmail = schoolInfo.email || settings.email || '';
     var schoolAffiliation = schoolInfo.affiliation || schoolInfo.regNo || '';
+    var logoUrl = (window.SchoolApp && typeof window.SchoolApp.getLogoUrl === 'function') ? window.SchoolApp.getLogoUrl(settings) : (settings.logoStorageUrl || settings.logoUrl || settings.schoolLogo || (schoolInfo && (schoolInfo.logoStorageUrl || schoolInfo.logoUrl || schoolInfo.schoolLogo)) || '');
     var sName = SchoolApp.getStudentFullName(s);
 
     var statement = generateFeeStatement(studentId);
@@ -2218,6 +2219,9 @@
 
     html += '<div class="statement-wrapper">';
     html += '<div class="school-header">';
+    if (logoUrl) {
+      html += '<img src="' + escapeHTML(logoUrl) + '" alt="School Logo" style="max-height:56px; max-width:140px; object-fit:contain; display:block; margin:0 auto 8px auto; border-radius:6px;" />';
+    }
     html += '<div class="school-title">' + escapeHTML(schoolName) + '</div>';
     if (schoolAddress) html += '<div class="school-meta">' + escapeHTML(schoolAddress) + '</div>';
     var contactLine = [];

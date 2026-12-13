@@ -852,7 +852,7 @@ calculateMultiExamResult: function(params) {
       var website = settings.website || settings.schoolWebsite || schoolInfo.website || '';
       var udise = settings.udiseCode || settings.udiseNo || schoolInfo.udiseCode || '';
       var affiliation = settings.affiliation || settings.affiliationNo || schoolInfo.affiliation || '';
-      var logo = (window.SchoolApp && typeof window.SchoolApp.getLogoUrl === 'function') ? window.SchoolApp.getLogoUrl(settings) : '';
+      var logo = (window.SchoolApp && typeof window.SchoolApp.getLogoUrl === 'function') ? window.SchoolApp.getLogoUrl(settings) : (settings.logoStorageUrl || settings.logoUrl || settings.schoolLogo || (schoolInfo && (schoolInfo.logoStorageUrl || schoolInfo.logoUrl || schoolInfo.schoolLogo)) || '');
     var sigUrl = (window.SchoolApp && typeof window.SchoolApp.getSignatureUrl === 'function') ? window.SchoolApp.getSignatureUrl(settings) : '';
 
       var termName = activeTerm ? activeTerm.name : 'TERM EXAMINATION';
@@ -3347,7 +3347,7 @@ ExamCalculationEngine.getStudentAttendancePercentage = getStudentAttendancePerce
     var email = settings.email || settings.schoolEmail || schoolInfo.email || '';
     var website = settings.website || settings.schoolWebsite || schoolInfo.website || '';
     var udise = settings.udiseCode || settings.udiseNo || settings.udise || schoolInfo.udiseCode || schoolInfo.udise || '';
-    var logo = (window.SchoolApp && typeof window.SchoolApp.getLogoUrl === 'function') ? window.SchoolApp.getLogoUrl(settings) : '';
+    var logo = (window.SchoolApp && typeof window.SchoolApp.getLogoUrl === 'function') ? window.SchoolApp.getLogoUrl(settings) : (settings.logoStorageUrl || settings.logoUrl || settings.schoolLogo || (schoolInfo && (schoolInfo.logoStorageUrl || schoolInfo.logoUrl || schoolInfo.schoolLogo)) || '');
     var sigUrl = (window.SchoolApp && typeof window.SchoolApp.getSignatureUrl === 'function') ? window.SchoolApp.getSignatureUrl(settings) : '';
 
     var termName = activeTerm ? activeTerm.name : 'ANNUAL EXAMINATION';
@@ -3678,7 +3678,7 @@ ExamCalculationEngine.getStudentAttendancePercentage = getStudentAttendancePerce
 
     var settings = SchoolApp.store.settings || {};
     var info = settings.schoolInfo || {};
-    var logoUrl = (window.SchoolApp && typeof window.SchoolApp.getLogoUrl === 'function') ? window.SchoolApp.getLogoUrl(settings) : '';
+    var logoUrl = (window.SchoolApp && typeof window.SchoolApp.getLogoUrl === 'function') ? window.SchoolApp.getLogoUrl(settings) : (settings.logoStorageUrl || settings.logoUrl || settings.schoolLogo || (info && (info.logoStorageUrl || info.logoUrl || info.schoolLogo)) || '');
     if (!logoUrl) {
       logoUrl = new URL('school-logo-updated.jpg', window.location.href).href + '?t=' + new Date().getTime();
     }

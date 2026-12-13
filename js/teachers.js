@@ -1056,6 +1056,16 @@
       }
 
       await SchoolApp.save();
+      if (existing && String(fields.status || 'Active').trim().toLowerCase() !== 'active') {
+        SchoolApp.getFreshAuthToken().then(function(tok) {
+          if (!tok) return;
+          fetch('/api/manage-credentials', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken: tok, schoolId: schoolId, action: 'revoke-teacher-access', teacherId: existing.id })
+          }).catch(function() {});
+        }).catch(function() {});
+      }
       SchoolApp.closeModal();
       render();
       checkExamAccess();
@@ -1082,6 +1092,16 @@
     }
 
     if (saveResult && saveResult.success) {
+      if (existing && String(fields.status || 'Active').trim().toLowerCase() !== 'active') {
+        SchoolApp.getFreshAuthToken().then(function(tok) {
+          if (!tok) return;
+          fetch('/api/manage-credentials', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken: tok, schoolId: schoolId, action: 'revoke-teacher-access', teacherId: existing.id })
+          }).catch(function() {});
+        }).catch(function() {});
+      }
       var successMessage = existing ? 'Teacher updated successfully.' : 'Teacher added successfully.';
       SchoolApp.showToast(successMessage, 'success');
       SchoolApp.closeModal();
@@ -1507,6 +1527,14 @@
         SchoolApp.moveToTrash('teacher', teacher.id, teacher.firstName + ' ' + teacher.lastName, teacher.subject, teacher);
         SchoolApp.store.teachers = SchoolApp.store.teachers.filter(function(t) { return t.id !== id; });
         SchoolApp.save();
+        SchoolApp.getFreshAuthToken().then(function(tok) {
+          if (!tok) return;
+          fetch('/api/manage-credentials', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken: tok, schoolId: (SchoolApp.store && SchoolApp.store.currentSchoolId) || 'default', action: 'revoke-teacher-access', teacherId: id })
+          }).catch(function() {});
+        }).catch(function() {});
         SchoolApp.showToast('Teacher moved to Recycle Bin.', 'success');
         render();
       }
